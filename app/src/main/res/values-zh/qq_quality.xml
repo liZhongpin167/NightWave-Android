@@ -1,0 +1,13 @@
+<resources>
+    <string name="qq_quality_label">QQ 音乐播放音质</string>
+    <string name="qq_quality_button">音质</string>
+    <string name="qq_quality_wifi">Wi-Fi</string>
+    <string name="qq_quality_mobile">移动网络及其他连接</string>
+    <string name="qq_quality_standard">标准</string>
+    <string name="qq_quality_high">高品质</string>
+    <string name="qq_quality_lossless">无损</string>
+    <string name="qq_quality_unknown">暂未确认当前音质</string>
+    <string name="qq_quality_matched">当前匹配：%1$s</string>
+    <string name="qq_quality_fallback">请求：%1$s · 当前匹配：%2$s</string>
+    <string name="qq_quality_note">下次加载歌曲时生效。受曲目或账号权益限制时，可能自动匹配较低音质。无损音质消耗更多流量。</string>
+</resources>

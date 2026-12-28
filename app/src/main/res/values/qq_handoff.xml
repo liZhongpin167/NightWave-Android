@@ -1,0 +1,8 @@
+<resources>
+    <string name="q7_download">Download in QQ Music</string>
+    <string name="q7_handoff">Choose Download and a quality on the song page in QQ Music. Options depend on the song and your account.</string>
+    <string name="q7_qq_open">Open QQ Music</string>
+    <string name="q7_fallback">Could not open this song directly in QQ Music. You can try its webpage instead.</string>
+    <string name="q7_song_page">Open song page</string>
+    <string name="q7_no_handler">Could not open the song page. Search for this track in QQ Music.</string>
+</resources>

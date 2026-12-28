@@ -1,0 +1,8 @@
+<resources>
+    <string name="qq_comments">Comments</string>
+    <string name="qq_comments_hot">Top</string>
+    <string name="qq_comments_new">Latest</string>
+    <string name="qq_comments_listener">Listener</string>
+    <string name="qq_comments_empty">No comments yet</string>
+    <string name="qq_comments_unavailable">Comments are unavailable right now.</string>
+</resources>

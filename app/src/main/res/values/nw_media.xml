@@ -1,0 +1,7 @@
+<resources>
+    <string name="nw_media_channel">Music playback</string>
+    <string name="nw_media_previous">Previous track</string>
+    <string name="nw_media_pause">Pause</string>
+    <string name="nw_media_play">Play</string>
+    <string name="nw_media_next">Next track</string>
+</resources>

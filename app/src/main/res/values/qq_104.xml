@@ -1,0 +1,36 @@
+<resources>
+    <string name="q4_search">Search QQ Music</string>
+    <string name="q4_artist">View Artist</string>
+    <string name="q4_album">View Album</string>
+    <string name="q4_follow">Follow Artist</string>
+    <string name="q4_unfollow">Unfollow Artist</string>
+    <string name="q4_savealbum">Save Album</string>
+    <string name="q4_unalbum">Remove Saved Album</string>
+    <string name="q4_save">Save Playlist</string>
+    <string name="q4_unsave">Remove Saved Playlist</string>
+    <string name="q4_heart">QQ Music · Liked Songs</string>
+    <string name="q4_like">Like Song</string>
+    <string name="q4_unlike">Unlike Song</string>
+    <string name="q4_add">Add to QQ Playlist</string>
+    <string name="q4_remove">Remove from Playlist</string>
+    <string name="q4_rename">Rename Playlist</string>
+    <string name="q4_name">Playlist name</string>
+    <string name="q4_create">New Private Playlist</string>
+    <string name="q4_confirm_cloud">This will update your QQ Music library.</string>
+    <string name="q4_changed">QQ Music confirmed the change</string>
+    <string name="q4_failed">Change not confirmed. Refresh your QQ Music library before trying again.</string>
+    <string name="q4_no_lists">Create a playlist in Library first.</string>
+    <string name="q4_mine">My Playlists</string>
+    <string name="q4_saved">Saved Playlists</string>
+    <string name="q4_albums">Saved Albums</string>
+    <string name="q4_artists">Following</string>
+    <string name="q4_empty">Nothing here yet</string>
+    <string name="q4_liked">Liked Songs</string>
+    <string name="q4_daily">Daily Mix</string>
+    <string name="q4_radio">Radio</string>
+    <string name="q4_charts">Charts</string>
+    <string name="q4_picks">Playlist Picks</string>
+    <string name="q4_new_tracks">New Tracks</string>
+    <string name="q4_releases">New Releases</string>
+    <string name="q4_library">Your Music</string>
+</resources>

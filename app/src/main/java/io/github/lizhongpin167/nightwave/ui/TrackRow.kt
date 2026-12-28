@@ -1,0 +1,158 @@
+@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+package io.github.lizhongpin167.nightwave.ui
+
+import io.github.lizhongpin167.nightwave.R
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.lizhongpin167.nightwave.cloud.cloud
+import io.github.lizhongpin167.nightwave.data.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
+
+@Composable internal fun TrackRow(track: Track, model: PlayerModel, play: ()->Unit, addPlaylist: (() -> Unit)? = null, list: Playlist?=null, offline: Boolean = false) {
+    val sources by model.sources.collectAsStateWithLifecycle()
+    val task by remember(model, track.id) {
+        model.downloads.map { tasks -> tasks.firstOrNull { it.trackId == track.id } }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = null)
+    val source = sources.firstOrNull { it.id == track.sourceId }
+    val inferred = remember(track) {
+        if (MetadataCache.known(track.artist)) null else MetadataCache.filenameTags(track)
+    }
+    val filenameTitle = inferred?.second?.takeIf {
+        track.title == track.fileName.substringBeforeLast('.') || track.title == track.path.substringAfterLast('/').substringBeforeLast('.')
+    } ?: track.title
+    val displayTitle = MetadataCache.displayTitle(filenameTitle)
+    val subtitle = when {
+        MetadataCache.known(track.artist) -> track.artist
+        inferred != null -> inferred.first
+        MetadataCache.known(track.album) -> track.album
+        track.indexFailure.isNotBlank() -> displayLabel("资料读取失败")
+        track.metadataKey.isBlank() && source?.kind != "LOCAL" -> displayLabel("信息待补齐")
+        else -> displayLabel("缺少歌手和专辑标签")
+    }
+    val touch = LocalTouch.current
+    var downloadInQq by remember(track.id) { mutableStateOf(false) }
+    var menu by remember { mutableStateOf(false) };var info by remember {mutableStateOf(false)}
+    var askOrder by remember(track.id) { mutableStateOf(false) }
+    val shape = RoundedCornerShape(18.dp)
+    Row(Modifier.fillMaxWidth().surfacePull(shape).clip(shape).background(if(LocalMiuix.current) MaterialTheme.colorScheme.surface else Color.Transparent).clickable(interactionSource=null, indication=null) { touch.play(); play() }.padding(horizontal=4.dp,vertical=4.dp),verticalAlignment=Alignment.CenterVertically) {
+        SurfaceContent {
+        Cover(track.cover,Modifier.size(46.dp).clip(RoundedCornerShape(12.dp)))
+        Column(Modifier.weight(1f).padding(horizontal=12.dp)) {
+            Text(displayTitle,fontSize=14.sp,maxLines=1,overflow=TextOverflow.Ellipsis,fontWeight=FontWeight.Medium)
+            Text(subtitle + if(track.cloud) " · "+track.metadataKey else if(track.downloadPath.isNotBlank()) displayLabel(" · 已下载") else "",maxLines=1,overflow=TextOverflow.Ellipsis,fontSize=12.sp,color=MaterialTheme.colorScheme.onBackground.copy(alpha=.55f))
+            if (!offline && task != null && task?.state != "complete") {
+                val download = task!!
+                if (download.state == "failed" || download.state == "paused") {
+                    WaveTextButton(onClick = { model.download(track) }, contentPadding = PaddingValues(horizontal = 4.dp)) {
+                        Text(if (download.state == "failed") displayLabel("下载失败 · 重试") else displayLabel("下载已暂停 · 继续"), fontSize = 12.sp)
+                    }
+                } else {
+                    val percent = if (download.total > 0) (100.0 * download.bytes / download.total).toInt().coerceIn(0, 100) else null
+                    Text(displayLabel(when {
+                        download.state == "queued" -> "等待下载"
+                        percent != null -> "下载中 · $percent%"
+                        else -> "下载中"
+                    }), fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
+                    if (percent != null) LinearProgressIndicator(progress = { percent / 100f },
+                        modifier = Modifier.fillMaxWidth().padding(top = 3.dp))
+                }
+            }
+        }
+        val playing=LocalRowPlayback.current
+        if(playing.id==track.id && playing.standbyLabel==null)
+            PlayingMark(playing.playing,MaterialTheme.colorScheme.primary)
+        Box {
+            WaveIconButton(onClick={menu=true}, quiet=true){Icon(Icons.Default.MoreVert,displayLabel("歌曲操作"))}
+            WaveMenu(expanded=menu,onDismissRequest={menu=false}) {
+                MenuChoice({ Text(word(R.string.queue_play_next)) }, {
+                    menu = false
+                    val state = model.state.value
+                    if (state.shuffle || state.repeat == androidx.media3.common.Player.REPEAT_MODE_ONE) askOrder = true
+                    else model.playNext(track)
+                }, icon = WaveIcons.SkipNext)
+                LocalQqHub.current?.Menu(track) { menu = false }
+                if (!track.sourceId.startsWith("qqmusic:")) MenuChoice(text={Text(if(track.favorite)displayLabel("取消收藏") else displayLabel("收藏歌曲"))},onClick={model.favorite(track);menu=false}, icon=WaveIcons.FavoriteBorder)
+                if (track.sourceId.startsWith("qqmusic:")) MenuChoice(
+                    text = { Text(word(R.string.q7_download)) },
+                    onClick = { menu = false; downloadInQq = true }, icon = WaveIcons.Download)
+                MenuChoice(text={Text(word(R.string.song_metadata))},onClick={info=true;menu=false}, icon=WaveIcons.Album)
+                if (source != null && source.kind != "LOCAL" &&
+                    (track.metadataKey.isBlank() || track.indexFailure.isNotBlank() || !MetadataCache.complete(track))) {
+                    MenuChoice(text = { Text(word(R.string.metadata)) }, onClick = {
+                        model.readTrackInfo(track)
+                        menu = false
+                    })
+                }
+                if (offline) MenuChoice(text = { Text(word(R.string.offline_copy)) },
+                    onClick = { model.removeDownload(track); menu = false })
+                else if (!track.sourceId.startsWith("qqmusic:") && !track.cloud && task?.state !in setOf("queued", "running", "paused", "failed")) MenuChoice(text={Text(word(R.string.download_song))},onClick={model.download(track);menu=false}, icon=WaveIcons.Download)
+                if (!track.cloud && addPlaylist != null) MenuChoice(text={Text(word(R.string.add_to_playlist))},onClick={addPlaylist();menu=false}, icon=WaveIcons.LibraryMusic)
+                if(list!=null && !list.syncedList) MenuChoice(text={Text(word(R.string.remove_track))},onClick={model.action { model.repo.playlistTrack(list,track,false) };menu=false})
+            }
+        }
+        }
+    }
+    if (askOrder) VoyageDialog({ askOrder = false }, { Text(word(R.string.queue_play_next)) },
+        { Text(word(R.string.queue_order_confirm)) },
+        { WaveTextButton({ askOrder = false; model.playNext(track, sequential = true) }) { Text(word(R.string.queue_confirm)) } },
+        { WaveTextButton({ askOrder = false }) { Text(word(R.string.cancel)) } })
+    if (downloadInQq) QqDownloadDialog(track) { downloadInQq = false }
+    if(info)SongInfo(track,source,model){info=false}
+}
+
+@Composable private fun SongInfo(track: Track, source: Source?, model: PlayerModel, close: ()->Unit) {
+    val qq = track.sourceId.startsWith("qqmusic:")
+    val cachedBytes by produceState(0L, track.id, track.size, track.modified) {
+        if (qq) return@produceState
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching { model.app.cachedTrackBytes(track) }
+                .getOrDefault(0L)
+        }
+    }
+    WaveSheet(close=close) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal=24.dp,vertical=12.dp),verticalArrangement=Arrangement.spacedBy(14.dp)) {
+            Text(word(R.string.song_metadata),fontSize=24.sp,fontWeight=FontWeight.Bold)
+            fun size(bytes: Long) = if(bytes>0) "%.2f MB".format(bytes/1048576.0) else "尚未读取"
+            val rows = if (qq) listOf("歌曲" to track.title, "歌手" to track.artist, "专辑" to track.album,
+                "歌曲来源" to word(R.string.qq_title), "时长" to clock(track.duration))
+                .filterNot { it.second.isBlank() }
+            else listOf("歌曲" to track.title,"歌手" to track.artist,"专辑" to track.album,
+                "歌曲来源" to if(track.cloud) track.metadataKey else (source?.name?:"来源已移除"),
+                "本机音频" to when {
+                    track.downloadPath.isNotBlank() -> "已下载"
+                    cachedBytes > 0 && track.size > 0 && cachedBytes >= track.size -> "已缓存整首"
+                    cachedBytes > 0 -> "已缓存 ${size(cachedBytes)}"
+                    source?.kind == "LOCAL" -> "手机文件"
+                    else -> "播放时连接来源"
+                },"连接类型" to (source?.kind?:"未知"),
+                "文件名" to if(track.cloud) "在线音乐" else track.fileName.ifBlank {track.path.substringAfterLast('/')},"格式" to track.format.ifBlank {"尚未读取"},
+                "时长" to clock(track.duration),"文件大小" to size(track.size),
+                "码率" to if(track.bitrate>0) "${track.bitrate/1000} kbps" else "尚未读取",
+                "采样率" to if(track.sampleRate>0) "${track.sampleRate} Hz" else "尚未读取",
+                "离线副本" to if(track.downloadPath.isNotBlank()) "已保存在手机" else "未下载")
+            rows.forEach {(name,value)->Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(18.dp)) {
+                Text(displayLabel(name),Modifier.width(80.dp),fontSize=13.sp,color=MaterialTheme.colorScheme.onBackground.copy(alpha=.55f))
+                Text(if(name in setOf("本机音频","离线副本","连接类型","文件大小","码率","采样率","格式") || (name=="文件名" && track.cloud) || (name=="歌曲来源" && source==null && !track.cloud && !qq)) displayLabel(value) else value,Modifier.weight(1f),fontSize=13.sp)
+            }}
+            WaveTextButton(onClick=close,modifier=Modifier.fillMaxWidth().padding(bottom=18.dp)){Text(word(R.string.close_action))}
+        }
+    }
+}

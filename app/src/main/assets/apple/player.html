@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src https: data: blob:; script-src 'nonce-NWAPPLE' https://js-cdn.music.apple.com; style-src 'unsafe-inline' https:; object-src 'none'; base-uri 'none'">
+<style>body{margin:4px 18px;background:transparent}button{width:100%;height:52px;border:none;border-radius:26px;background:#bfc7ff;color:#142145;font:16px sans-serif}</style>
+<script src="https://js-cdn.music.apple.com/musickit/v3/musickit.js"></script>
+</head><body>
+<button id="grant" disabled>正在连接 Apple Music…</button>
+<script nonce="NWAPPLE">
+'use strict';
+window.addEventListener('message', async function connect(e) {
+    if (e.ports.length !== 1 || e.source && e.source !== window || typeof e.data !== 'string') return;
+    window.removeEventListener('message', connect);
+    const port = e.ports[0], button = document.getElementById('grant');
+    const emit = (kind, data = {}) => port.postMessage(JSON.stringify({kind, ...data}));
+    try {
+        await MusicKit.configure({developerToken:e.data, app:{name:'NightWave', build:'78'}});
+        const music = MusicKit.getInstance();
+        let active = false, requested = 0, current = 0;
+        function report() {
+            if (!active || !current || current !== requested) return;
+            emit('state', {seq:current, playing:music.isPlaying === true,
+                ms:Math.max(0,Math.round((music.currentPlaybackTime || 0)*1000))});
+        }
+        let tail = Promise.resolve();
+        async function run({op, value, seq}) {
+            if (!active || seq !== requested) return;
+            try {
+                if (op === 'start' && /^[0-9]+$/.test(value)) {
+                    current = 0;
+                    await music.setQueue({song:value, startPlaying:false});
+                    if (!active || seq !== requested) return;
+                    await music.play();
+                    current = seq;
+                } else if (op === 'play') await music.play();
+                else if (op === 'pause') await music.pause();
+                else if (op === 'seek' && /^[0-9]+$/.test(value)) await music.seekToTime(Number(value)/1000);
+                report();
+            } catch (_) { if (active && seq === requested) emit('error', {seq}); }
+        }
+        port.onmessage = async event => {
+            const cmd = JSON.parse(event.data);
+            if (!active) return;
+            if (cmd.op === 'logout') {
+                active = false;
+                try { await music.pause(); } catch (_) {}
+                try { await music.unauthorize(); } finally { emit('closed'); }
+                return;
+            }
+            if (cmd.op === 'start') requested = cmd.seq;
+            tail = tail.then(() => run(cmd));
+        };
+        button.onclick = async () => {
+            if (active || button.disabled) return;
+            button.disabled = true;
+            try {
+                const user = await music.authorize();
+                if (!user || typeof user !== 'string') throw Error();
+                active = true;
+                button.hidden = true;
+                emit('authorized',{user});
+                setInterval(report, 400);
+            } catch (_) { emit('error'); }
+        };
+        emit('ready');
+        button.textContent = '继续使用 Apple Music 授权';
+        button.disabled = false;
+    } catch (_) { emit('error'); }
+});
+</script></body></html>

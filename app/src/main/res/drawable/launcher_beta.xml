@@ -1,0 +1,7 @@
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item>
+        <inset android:insetLeft="6%" android:insetTop="5%" android:insetRight="12%" android:insetBottom="13%"
+            android:drawable="@drawable/wave_launch"/>
+    </item>
+    <item android:drawable="@drawable/beta_badge"/>
+</layer-list>

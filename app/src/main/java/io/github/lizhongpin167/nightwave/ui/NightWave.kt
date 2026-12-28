@@ -1,0 +1,487 @@
+@file:OptIn(androidx.compose.animation.ExperimentalAnimationApi::class, androidx.compose.material3.ExperimentalMaterial3Api::class)
+package io.github.lizhongpin167.nightwave.ui
+
+import io.github.lizhongpin167.nightwave.R
+import androidx.core.content.edit
+import android.Manifest
+import android.content.Intent
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.*
+import androidx.compose.animation.core.*
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.blur
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.lizhongpin167.nightwave.cloud.cloud
+import io.github.lizhongpin167.nightwave.data.*
+
+@Composable fun NightWave(model: PlayerModel, qq:Boolean=false) {
+    val qqModel = if (qq) androidx.lifecycle.viewmodel.compose.viewModel<io.github.lizhongpin167.nightwave.provider.qq.QqLibrary>() else null
+    val qqActivity = androidx.activity.compose.LocalActivity.current
+    if (qqModel != null) DisposableEffect(qqModel) {
+        qqModel.enter()
+        onDispose { if (qqActivity?.isChangingConfigurations != true) qqModel.cancelCode() }
+    }
+    val loadedTracks by model.tracks.collectAsStateWithLifecycle()
+    val tracks = loadedTracks.orEmpty()
+    val sources by model.sources.collectAsStateWithLifecycle()
+    val libraryTracks = remember(tracks, sources) {
+        val sourceIds = sources.mapTo(mutableSetOf(), Source::id)
+        tracks.filter { it.sourceId in sourceIds || (it.cloud && (it.favorite || it.recent>0)) }
+    }
+    val scopeId by model.libraryScope.collectAsStateWithLifecycle()
+    val scoped = remember(libraryTracks,scopeId) { scopedSongs(libraryTracks,scopeId) }
+    var showDownloadTasks by rememberSaveable { mutableStateOf(false) }
+    var downloadTasksAvailable by remember { mutableStateOf(false) }
+    val loadedLists by model.lists.collectAsStateWithLifecycle()
+    val lists = loadedLists.orEmpty()
+    val scopeLists = remember(lists,scopeId) { if(scopeId.isEmpty()) lists else lists.filter { it.sourceId==scopeId } }
+    val downloads by model.downloads.collectAsStateWithLifecycle()
+    val appearance by model.appearance.collectAsStateWithLifecycle()
+    val playing by model.state.collectAsStateWithLifecycle()
+    val message by model.message.collectAsStateWithLifecycle()
+    val confirmation by model.confirmation.collectAsStateWithLifecycle()
+    val ftpsConfirmation by model.ftpsConfirmation.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val page = remember(context) { context.getSharedPreferences("last_page", android.content.Context.MODE_PRIVATE) }
+    val tabKey=if(qq) "qq_tab" else "dock3"
+    val playerKey=if(qq) "qq_player" else "player"
+    // A library shortcut lands on the new provider's library, not its last open player.
+    val intoLibrary = (LocalLibraryNavigation.current?.direction ?: 0) != 0
+    var tab by rememberSaveable { mutableIntStateOf(if (intoLibrary) 1 else page.getInt(tabKey, 0).coerceIn(0, 2)) }
+    var expanded by rememberSaveable { mutableStateOf(!intoLibrary && page.getBoolean(playerKey, false)) }
+    val hostActivity = androidx.activity.compose.LocalActivity.current
+    val focus = rememberPlayerFocus()
+    LaunchedEffect(loadedTracks, playing.id) {
+        if (playing.id.isNotEmpty() && loadedTracks != null && tracks.none { it.id == playing.id }) {
+            focus.close()
+        }
+    }
+    val pageStates = rememberSaveableStateHolder()
+    LaunchedEffect(page) {
+        snapshotFlow { tab to expanded }.collect { (destination, player) ->
+            page.edit { putInt(tabKey, destination).putBoolean(playerKey, player) }
+        }
+    }
+    var initialKind by rememberSaveable { mutableStateOf<SourceKind?>(null) }
+    var sourceDialog by rememberSaveable { mutableStateOf(false) }
+    var editingId by rememberSaveable { mutableStateOf<String?>(null) }
+    fun openSourceForm(source: Source? = null) {
+        initialKind = null
+        editingId = source?.id
+        sourceDialog = true
+    }
+    var sleep by remember { mutableStateOf(false) }
+    var playlistTrack by remember { mutableStateOf<Track?>(null) }
+    val snack = remember { SnackbarHostState() }
+    val current = remember(tracks, playing.id) { tracks.firstOrNull { it.id == playing.id } }
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
+        if(allowed) sources.firstOrNull { it.id == "local" }?.let(model::scan)
+        else model.message.value = "没有音乐权限，仍可添加 NAS 来源"
+    }
+    val notifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
+    val folder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if(uri != null) {
+            context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            model.action { model.repo.addFolder(uri) }
+        }
+    }
+    fun scanPhone() { permission.launch(if(Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_AUDIO else Manifest.permission.READ_EXTERNAL_STORAGE) }
+    val feedback=displayLabel(message)
+    LaunchedEffect(message) { if(message.isNotBlank()) { snack.showSnackbar(feedback); model.message.value = "" } }
+    var history by rememberSaveable { mutableStateOf<List<Int>>(emptyList()) }
+    var fromAlbums by rememberSaveable { mutableStateOf(false) }
+    var route by rememberSaveable { mutableStateOf("") }
+    var libraryFilter by remember(route) { mutableStateOf<String?>(null) }
+    var profile by rememberSaveable { mutableStateOf(false) }
+    var nickname by rememberSaveable { mutableStateOf(page.getString("nick","").orEmpty()) }
+    var avatar by rememberSaveable { mutableStateOf(page.getString("avatar","").orEmpty()) }
+    var greet by rememberSaveable { mutableStateOf(page.getBoolean("greet",false)) }
+    var fromSources by rememberSaveable { mutableStateOf(false) }
+    fun navigate(target: String) {
+        val to = target
+        fromSources = route == "管理来源" && to in libraryRoutes
+        val mode = when (to) {
+            "我的歌单" -> "歌单"
+            "我的收藏" -> "收藏"
+            "最近播放" -> "最近"
+            "歌手","专辑" -> to
+            else -> "全部"
+        }
+        if (to in libraryRoutes || to.startsWith("list:")) {
+            page.edit {
+                putString("mode",mode.takeUnless { to.startsWith("list:") } ?: "歌单")
+                putString("source",if(to=="本机音乐") "local" else if(fromSources) model.libraryScope.value else scopeId)
+                putString("search","")
+                putString("sort",if(to=="最近添加") to else "标题")
+                for (m in listOf("全部","歌单","专辑","歌手","收藏","最近"))
+                    for (key in listOf("artist","album","albumOwner","albumSource","playlist"))
+                        putString("detail-$m-$key","")
+                if(to.startsWith("list:")) putString("detail-歌单-playlist",to.removePrefix("list:"))
+            }
+        }
+        fromAlbums = route=="挖掘专辑" && to.startsWith("discover:")
+        route = to
+    }
+    // Consume once, only after finishing setup. Replays never set this preference.
+    LaunchedEffect(page, model) {
+        val destination = page.getString("firstStop",null) ?: return@LaunchedEffect
+        page.edit { remove("firstStop") }
+        when (destination) {
+            FirstStop.DEVICE.name -> navigate("本机音乐")
+            else -> {
+                val kind = FirstStop.entries.find { it.name == destination }?.server
+                if (kind != null || destination == FirstStop.SERVER.name) {
+                    navigate("管理来源")
+                    openSourceForm()
+                    initialKind = kind
+                }
+            }
+        }
+    }
+    val qqSession = qqModel?.screen?.collectAsStateWithLifecycle()?.value
+    val gateway = qqSession?.gateway
+    val closeFocus by rememberUpdatedState(focus.close)
+    val qqPages = key(gateway) { rememberSaveableStateHolder() }
+    val hub = remember(qqModel, gateway, qqPages) {
+        if (qqModel != null && gateway != null) QqHub(qqModel, gateway, qqPages::removeState) { next ->
+            closeFocus()
+            expanded = false
+            navigate(next)
+        } else null
+    }
+    // Saved numeric routes are useful only while their account's in-memory trail exists.
+    LaunchedEffect(hub, route) {
+        if (route.startsWith("qq:") && hub?.here(route) == null) route = ""
+    }
+    fun openTab(destination: Int) {
+        if (tab != destination && qqSession?.step == io.github.lizhongpin167.nightwave.provider.qq.QqStep.PHONE)
+            qqModel?.cancelCode()
+        hub?.clear()
+        fromSources=false
+        fromAlbums=false
+        route = ""
+        if (tab == destination) return
+        history = history.filter { it != destination } + tab
+        tab = destination
+    }
+    val mainPager = rememberNavigationPager(tab, 3, appearance.motion, ::openTab)
+
+    val art = current?.cover.orEmpty()
+    NightWaveTheme(appearance, art) { coverAccent, prepared, libraryBlur ->
+        val miuix = LocalMiuix.current
+        val predictive = LocalPredictiveBack.current
+        val depth = LocalSheetFrost.current
+        val libraryScheme = MaterialTheme.colorScheme
+        val previousTab = history.lastOrNull() ?: 0
+        val tabBack = remember { Animatable(0f) }
+        NightBackHandler(!expanded && route.isEmpty() && previousTab != tab,
+            { fraction, sign -> tabBack.snapTo(fraction * sign) },
+            { tabBack.animateTo(0f, spring(stiffness = 480f)) },
+            { tabBack.animateTo(kotlin.math.sign(tabBack.value), tween(155)) }) {
+            if (tabBack.value != 0f) mainPager.requestScrollToPage(previousTab)
+            tab = previousTab
+            history = history.dropLast(1)
+        }
+        LaunchedEffect(tab, predictive) { tabBack.snapTo(0f) }
+        CompositionLocalProvider(LocalQqHub provides hub) {
+        hub?.Dialogs(model)
+        AlternateDialog(model)
+        Box(Modifier.fillMaxSize().then(if(sourceDialog) Modifier.clearAndSetSemantics {} else Modifier)) {
+            val showExpanded = expanded && current != null
+            PlayerStage(current?.cover,showExpanded,appearance,playing.playing,!focus.active,{expanded=false},prepared){showPlayer,links->
+            if(showPlayer && current != null) {
+                focus.Display(expanded, current, playing, appearance, model) {
+                    pageStates.SaveableStateProvider("expanded-player") {
+                        ExpandedPlayer(current, playing, appearance, model, coverAccent, links,
+                            active = expanded && !focus.active, onFocus = focus.open,
+                            queue = { close -> PlayQueue(model, playing, close) }) { expanded = false }
+                    }
+                }
+            } else if (!showPlayer) LibrarySurface(art, appearance, libraryBlur) {
+                WaveFrame(current, playing, model, appearance, links,
+                    tab, tab + (previousTab - tab) * kotlin.math.abs(tabBack.value), ::openTab, { expanded = true }) { dock ->
+                val overlayDock = LocalActiveRail.current == Rail.Bottom && !miuix && appearance.liquidNavigation &&
+                    Build.VERSION.SDK_INT >= 31 && androidx.compose.ui.platform.LocalView.current.isHardwareAccelerated
+                val masks = if (overlayDock) remember { DockMasks() } else null
+                Scaffold(modifier=if(depth.intValue>0 && Build.VERSION.SDK_INT>=31) Modifier.blur(12.dp) else Modifier,containerColor=Color.Transparent,
+                snackbarHost={ SnackbarHost(snack) },
+                bottomBar={ CompositionLocalProvider(LocalDockMasks provides masks) { dock() } }, topBar={
+                    Row(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal=16.dp,vertical=10.dp),
+                        verticalAlignment=Alignment.CenterVertically) {
+                        val title = when {
+                            route.startsWith("qq:") -> hub?.here(route)?.label() ?: word(R.string.qq_title)
+                            route.startsWith("discover:") -> displayLabel("挖掘专辑")
+                            route in libraryRoutes || route.startsWith("list:") ->
+                                displayLabel(libraryHeading(route, libraryFilter))
+                            route.isNotEmpty() -> displayLabel(route)
+                            tab==1 -> displayLabel("音乐库")
+                            tab==2 -> displayLabel("管理")
+                            greet -> welcomeTitle(nickname)
+                            else -> "NightWave"
+                        }
+                        BrowserHeading(title, route.isNotEmpty()) {
+                            (hostActivity as? androidx.activity.ComponentActivity)?.onBackPressedDispatcher?.onBackPressed()
+                                ?: run { route = "" }
+                        }
+                        if (route=="下载管理" && downloadTasksAvailable) {
+                            WaveIconButton({showDownloadTasks=true}) { Icon(Icons.Default.Download,displayLabel("下载任务")) }
+                        }
+                        if (hub != null && tab != 2 && (route.isEmpty() || hub.here(route)?.section != null)) {
+                            WaveIconButton(hub::search) { Icon(Icons.Default.Search, word(R.string.q4_search)) }
+                        }
+                        if((route=="" && !qq) || route=="管理来源") {
+                            val add = tab==2 || route=="管理来源"
+                            val headerTouch = LocalTouch.current
+                            val circle = androidx.compose.foundation.shape.CircleShape
+                            Box(Modifier.size(48.dp).surfacePull(circle).clip(circle).actionGlass()
+                                .background(if (miuix) Color.Transparent else libraryScheme.onBackground.copy(alpha=.10f))
+                                .clickable(interactionSource=null, indication=if (miuix) LocalIndication.current else null,
+                                    role=androidx.compose.ui.semantics.Role.Button) {
+                                    headerTouch.play()
+                                    if(add) openSourceForm() else navigate("搜索")
+                                }, contentAlignment = Alignment.Center) {
+                                Icon(if(add) Icons.Default.Add else Icons.Default.Search,if(add) displayLabel("添加音乐来源") else displayLabel("搜索"))
+                            }
+                        } else if(route=="本机音乐") WaveIconButton({scanPhone()}) { Icon(Icons.Default.Refresh,displayLabel("扫描本机")) }
+                    }
+                                     }) { padding ->
+                val direction = LocalLayoutDirection.current
+                Box(Modifier.fillMaxSize().frostBehindDock(masks, appearance.navigationBlur)) {
+                    // Solid docks (including pre-31 fallback) reserve their height once.
+                    val dockHeight = padding.calculateBottomPadding()
+                    CompositionLocalProvider(LocalDockMasks provides masks, LocalLibraryBottomPadding provides (if (overlayDock) dockHeight else 0.dp)) {
+                    val returning = tabBack.value != 0f && tab == mainPager.currentPage
+                    HorizontalPager(state = mainPager, beyondViewportPageCount = if (returning) 2 else 0, userScrollEnabled = route.isEmpty() && mainPager.settledPage != 0,
+                        modifier = Modifier.fillMaxSize().padding(
+                        start = padding.calculateStartPadding(direction), top = padding.calculateTopPadding(),
+                        end = padding.calculateEndPadding(direction),
+                        bottom = if (overlayDock) 0.dp else dockHeight
+                    ).clip(RoundedCornerShape(0.dp))) { selectedTab ->
+                        val parent = selectedTab == previousTab
+                        val rtl = if (direction == androidx.compose.ui.unit.LayoutDirection.Rtl) -1 else 1
+                        val sign = kotlin.math.sign(tabBack.value)
+                        val previewPage = if (!returning) Modifier else Modifier.graphicsLayer {
+                            alpha = if (parent || selectedTab == tab) 1f else 0f
+                            val shift = tabBack.value - if (parent) sign else 0f
+                            translationX = size.width * ((tab - selectedTab) * rtl + shift)
+                        }.pageDepth(parent, sign) {
+                            val p = kotlin.math.abs(tabBack.value)
+                            if (parent) 1f - p else p
+                        }
+                        Box(Modifier.fillMaxSize().then(previewPage).libraryArrival(selectedTab == 1)) {
+                        pageStates.SaveableStateProvider(selectedTab) {
+                            val activeTab = selectedTab==tab
+                            val rootScroll=androidx.compose.foundation.lazy.rememberLazyListState()
+                            val qqRoute = route.startsWith("qq:") && hub != null
+                            val parentRoute = when {
+                                qqRoute -> hub?.parent().orEmpty()
+                                fromSources -> "管理来源"
+                                fromAlbums && route.startsWith("discover:") -> "挖掘专辑"
+                                else -> ""
+                            }
+                            ArtworkPage(if(activeTab) route else "", parentRoute, activeTab && !expanded, {
+                                route = if (qqRoute) hub?.pop().orEmpty() else parentRoute
+                                fromSources=false;fromAlbums=false
+                            }, anchored = { from, to ->
+                                from.startsWith("discover:") || to.startsWith("discover:")
+                            }) { screen ->
+                            when {
+                                qqModel != null && (screen.isEmpty() || screen.startsWith("qq:")) ->
+                                    qqPages.SaveableStateProvider(screen.ifEmpty { "root-$selectedTab" }) {
+                                        CompositionLocalProvider(LocalCardPage provides screen,
+                                            LocalCardParent provides hub?.here(screen)?.fromPage.orEmpty()) {
+                                            QqPage(qqModel, selectedTab, screen, rootScroll, model, ::navigate,
+                                                greet,{greet=it;page.edit { putBoolean("greet",it) }},{sleep=true}, activeTab)
+                                        }
+                                    }
+                                screen.isEmpty() -> VoyageRoot(rootScroll,selectedTab,scoped,tracks,sources,scopeLists,model,
+                                    nickname,avatar,greet,{profile=true},{greet=it;page.edit { putBoolean("greet",it) }},
+                                    ::navigate,{playlistTrack=it},{sleep=true})
+                                screen in libraryRoutes || screen.startsWith("list:") -> if (loadedTracks != null && loadedLists != null)
+                                    LibraryPager(libraryTracks,sources + libraryTracks.filter { it.cloud }.distinctBy { it.sourceId }.map { Source(it.sourceId,it.metadataKey,"PLUGIN") },lists,model,page,!expanded && mainPager.settledPage == selectedTab && screen==route,appearance.motion,{playlistTrack=it},{scanPhone()},{folder.launch(null)}) { libraryFilter = it }
+                                screen=="下载管理" -> DownloadsPage(downloads, tracks, model,
+                                    showDownloadTasks, { showDownloadTasks = false }, { downloadTasksAvailable = it },
+                                    { if (Build.VERSION.SDK_INT >= 33) notifications.launch(Manifest.permission.POST_NOTIFICATIONS) })
+                                screen=="管理来源" -> SourcesPage(sources,libraryTracks,model,::openSourceForm,{folder.launch(null)},::scanPhone,::navigate)
+                                screen=="下载目录" -> MusicDirectory(model)
+                                screen=="文件夹" || screen=="风格" -> GroupBrowser(activeTab && !expanded && screen==route,screen,scoped,model,{playlistTrack=it})
+                                screen==ABOUT_TITLE -> AboutWave()
+                                screen=="挖掘专辑" || screen.startsWith("discover:") -> AlbumBrowser(screen,scoped,model,::navigate,{playlistTrack=it})
+                                else -> SettingsPage(appearance,model,screen,coverAccent)
+                            }
+                            }
+                        }
+                    }
+                    }
+                }
+                }
+                }
+            }
+            }
+            }
+            if(expanded) Box(Modifier.align(Alignment.BottomCenter).navigationBarsPadding()) { SnackbarHost(snack) }
+        }
+        }
+        if(profile) ProfileEditor(nickname,avatar,{profile=false}) { name, image ->
+            nickname=name;avatar=image
+            page.edit { putString("nick",name).putString("avatar",image) }
+            profile=false
+        }
+        DownloadPermission(model)
+        if (sourceDialog) {
+            val editingSource = sources.firstOrNull { it.id == editingId }
+            if (editingId == null || editingSource != null)
+                SourceForm(model, editingSource, initialKind) { sourceDialog = false }
+        }
+        if (sleep) SleepTimerDialog(onSelect = { minutes -> model.sleep(minutes); sleep = false }, close = { sleep = false })
+        playlistTrack?.let { track -> VoyageDialog(onDismissRequest={playlistTrack=null},title={Text(word(R.string.add_to_playlist))},text={Column(Modifier.verticalScroll(rememberScrollState())) {
+            val choices=lists.filter { it.sourceId==track.sourceId && !it.syncedList }
+            if(choices.isEmpty()) Text(word(R.string.start_playlist))
+            choices.forEach { list -> WaveTextButton(onClick={model.action { model.repo.playlistTrack(list,track,true) };playlistTrack=null}) { Text(list.name) } }
+        }},confirmButton={WaveTextButton(onClick={playlistTrack=null}){Text(word(R.string.back))}}) }
+        ftpsConfirmation?.let { (source, certificate) ->
+            VoyageDialog(onDismissRequest = { model.ftpsConfirmation.value = null },
+                title = { Text(if (certificate.changed) displayLabel("FTPS 证书已变化") else displayLabel("信任 FTPS 证书？")) },
+                text = { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("${source.name} · ${certificate.address}")
+                    Text(word(R.string.check_ftps))
+                    Text(certificate.fingerprint, fontSize = 12.sp)
+                } },
+                confirmButton = { WaveTextButton(onClick = { model.confirmFtps(source, certificate) }) {
+                    Text(word(R.string.trust))
+                } },
+                dismissButton = { WaveTextButton(onClick = { model.ftpsConfirmation.value = null }) { Text(word(R.string.cancel)) } })
+        }
+        confirmation?.let { (source,fingerprint) -> VoyageDialog(onDismissRequest={model.confirmation.value=null},title={Text(if(source.hostKey.isBlank()) displayLabel("确认 SFTP 主机") else displayLabel("SFTP 主机指纹已改变"))},
+            text={Text(language().res.getString(R.string.confirm_fingerprint, fingerprint))},
+            confirmButton={WaveTextButton(onClick={model.confirmHost(source,fingerprint)}){Text(word(R.string.confirm_connect))}},
+            dismissButton={WaveTextButton(onClick={model.confirmation.value=null}){Text(word(R.string.cancel))}}) }
+    }
+}
+
+@Composable
+private fun SleepTimerDialog(onSelect: (Int) -> Unit, close: () -> Unit) {
+    VoyageDialog(onDismissRequest = close, title = { Text(word(R.string.sleep_timer)) }, text = {
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val scale = androidx.compose.ui.platform.LocalDensity.current.fontScale
+            val columns = if (maxWidth >= 256.dp * scale.coerceAtLeast(1f)) 2 else 1
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(word(R.string.fade_sleep), Modifier.padding(bottom = 4.dp),
+                    style = MaterialTheme.typography.bodyMedium, color = LocalContentColor.current.copy(alpha = .8f))
+                for (options in listOf(0, 15, 30, 45, 60, 90).chunked(columns)) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        for (minutes in options) {
+                            WaveTextButton(onClick = { onSelect(minutes) }, modifier = Modifier.weight(1f)) {
+                                Text(if (minutes == 0) displayLabel("关闭定时") else displayLabel("$minutes 分钟"))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }, confirmButton = { WaveTextButton(close) { Text(word(R.string.back)) } })
+}
+
+// Both engines use the same cover painter, shared bounds, gesture and motion clock.
+@Composable internal fun PlayerStage(cover:String?,showExpanded:Boolean,appearance:Appearance,
+                                    playing:Boolean,active:Boolean,close:()->Unit,
+                                    prepared: State<android.graphics.Bitmap?>,
+                                    content:@Composable AnimatedContentScope.(Boolean,PlayerLinks)->Unit){
+    // AnimatedContent disposes the outgoing browser. Keep only its saveable UI state,
+    // outside both branches, so returning restores nested pagers and list offsets.
+    val browse = rememberSaveableStateHolder()
+    val flow = LocalFlowGlass.current
+    val player = if (LocalPredictiveBack.current) {
+        backTransition(showExpanded, false, active, close,
+            tween(LocalNightMotion.current.duration(appearance.playerTransitionMs), easing = NightMotion.Player))
+    } else {
+        androidx.activity.compose.BackHandler(active && showExpanded, close)
+        updateTransition(showExpanded, label="player visibility")
+    }
+    val tilt = rememberCoverTilt(appearance.motion)
+    val art = rememberPlayerArt(cover)
+    // A new cover must not change the identity of the transition or the source screen.
+    val timing = LocalNightMotion.current
+    // During a swipe the seekable transition already supplies the exact finger fraction.
+    val fade = tween<Float>(timing.duration(appearance.playerTransitionMs),
+        easing = if (LocalPredictiveBack.current) LinearEasing else NightMotion.Player)
+    val progress = player.animateFloat({ fade }, label="player progress") { if (it) 1f else 0f }
+    val window = if (timing.decorative) remember(progress) { TideWindow(progress) } else null
+    // One seekable clock: gesture reversal unwinds every stage without pending delays.
+    val navigation = if (!timing.decorative) Modifier else Modifier.graphicsLayer {
+        val leaving = motionBand(progress.value, .08f, .52f)
+        translationY = 10.dp.toPx() * leaving
+        alpha = 1f - leaving
+    }
+    val transport = if (!timing.decorative) Modifier else Modifier.graphicsLayer {
+        val t = progress.value
+        val arrival = motionBand(t, .74f, .995f)
+        val remaining = 1f - arrival
+        alpha = arrival
+        if (appearance.playerPopIn) {
+            scaleX = 1f + remaining * remaining * (.34f * arrival - .06f)
+            scaleY = scaleX
+        }
+        translationY = remaining * 12.dp.toPx()
+    }
+    val labels = if (timing.decorative) remember(progress) { PlayerLabelMotion(progress) } else null
+    val path = if (timing.decorative && !appearance.hideArt && !cover.isNullOrBlank())
+        remember(progress) { PlayerCoverMotion(progress) } else null
+    Box(Modifier.fillMaxSize().then(path?.host ?: Modifier), contentAlignment = androidx.compose.ui.AbsoluteAlignment.TopLeft) {
+        player.AnimatedContent(modifier=Modifier.fillMaxSize(),transitionSpec={
+            if (appearance.motion) {
+                val enter = if (targetState) fadeIn(fade) else EnterTransition.None
+                // The outgoing mini bar must be disposed when its own fade ends;
+                // waiting for every child transition can leave two shared titles alive.
+                // When opening, keep the browser behind the expanding rounded window.
+                // The reverse path uncovers the live browser instead of an empty background.
+                val exit = fadeOut(fade, targetAlpha = if (targetState && window != null) .9f else 0f)
+                ContentTransform(enter, exit, targetContentZIndex = if (targetState) 1f else -1f,
+                    sizeTransform = null)
+            } else EnterTransition.None togetherWith ExitTransition.None
+        }) { showPlayer ->
+            val visibility = this
+            val coverLink = path?.run { Modifier.anchor(showPlayer) } ?: Modifier
+            val links = PlayerLinks(art, coverLink, transport, labels, showPlayer,
+                cover, window?.anchor ?: Modifier, player.currentState != player.targetState, navigation, tilt)
+            if (showPlayer) {
+                Box(Modifier.fillMaxSize().then(window?.mask ?: Modifier)
+                    .background(MaterialTheme.colorScheme.background)) {
+                    if (flow) FlowBackground(cover.orEmpty(),appearance.blur,appearance.brightness,
+                        Modifier.matchParentSize().graphicsLayer {
+                            alpha = appearance.artOpacity * if (timing.decorative)
+                                motionBand(progress.value, .38f, .93f) else 1f
+                        },
+                        appearance.motion && playing,prepared=prepared)
+                    content(visibility,true,links)
+                }
+            } else browse.SaveableStateProvider("browser") {
+                content(visibility,false,links)
+            }
+        }
+        path?.Overlay(art)
+        labels?.Overlay(path)
+    }
+}

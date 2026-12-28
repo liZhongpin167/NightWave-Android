@@ -1,0 +1,8 @@
+<resources>
+    <string name="qq_search_songs">单曲</string>
+    <string name="qq_search_hint">搜索 QQ 音乐</string>
+    <string name="qq_search_lyric_hint">输入一句歌词</string>
+    <string name="qq_search_clear">清空搜索</string>
+    <string name="qq_search_hot">QQ 音乐热搜</string>
+    <string name="qq_search_failed">暂时无法加载结果。</string>
+</resources>

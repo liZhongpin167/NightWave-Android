@@ -1,0 +1,36 @@
+<resources>
+    <string name="q4_search">搜索 QQ 音乐</string>
+    <string name="q4_artist">查看歌手</string>
+    <string name="q4_album">查看专辑</string>
+    <string name="q4_follow">关注歌手</string>
+    <string name="q4_unfollow">取消关注</string>
+    <string name="q4_savealbum">收藏专辑</string>
+    <string name="q4_unalbum">取消收藏专辑</string>
+    <string name="q4_save">收藏歌单</string>
+    <string name="q4_unsave">取消收藏歌单</string>
+    <string name="q4_heart">QQ 音乐 · 我喜欢</string>
+    <string name="q4_like">喜欢歌曲</string>
+    <string name="q4_unlike">取消喜欢</string>
+    <string name="q4_add">添加到 QQ 音乐歌单</string>
+    <string name="q4_remove">从歌单移除</string>
+    <string name="q4_rename">重命名歌单</string>
+    <string name="q4_name">歌单名称</string>
+    <string name="q4_create">新建私密歌单</string>
+    <string name="q4_confirm_cloud">这会同步更改你的 QQ 音乐曲库。</string>
+    <string name="q4_changed">QQ 音乐已确认更改</string>
+    <string name="q4_failed">未能确认更改，请先刷新 QQ 音乐曲库</string>
+    <string name="q4_no_lists">还没有自建歌单，在音乐库里新建一张吧。</string>
+    <string name="q4_mine">自建歌单</string>
+    <string name="q4_saved">收藏歌单</string>
+    <string name="q4_albums">收藏专辑</string>
+    <string name="q4_artists">关注歌手</string>
+    <string name="q4_empty">这里还没有内容</string>
+    <string name="q4_liked">我喜欢</string>
+    <string name="q4_daily">每日推荐</string>
+    <string name="q4_radio">音乐电台</string>
+    <string name="q4_charts">排行榜</string>
+    <string name="q4_picks">推荐歌单</string>
+    <string name="q4_new_tracks">新歌速递</string>
+    <string name="q4_releases">新碟上架</string>
+    <string name="q4_library">我的音乐</string>
+</resources>

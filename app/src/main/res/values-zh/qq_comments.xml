@@ -1,0 +1,8 @@
+<resources>
+    <string name="qq_comments">评论</string>
+    <string name="qq_comments_hot">热门</string>
+    <string name="qq_comments_new">最新</string>
+    <string name="qq_comments_listener">听众</string>
+    <string name="qq_comments_empty">暂无评论</string>
+    <string name="qq_comments_unavailable">暂时无法读取评论。</string>
+</resources>

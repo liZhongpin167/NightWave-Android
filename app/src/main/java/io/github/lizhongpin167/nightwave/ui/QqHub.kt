@@ -1,0 +1,229 @@
+package io.github.lizhongpin167.nightwave.ui
+
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.shape.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.*
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.lladlam.melox.core.music.model.MusicPlaylistSummary
+import io.github.lizhongpin167.nightwave.R
+import io.github.lizhongpin167.nightwave.data.Track
+import io.github.lizhongpin167.nightwave.orbit.CatalogLine
+import io.github.lizhongpin167.nightwave.orbit.Row as CardRow
+import io.github.lizhongpin167.nightwave.provider.qq.*
+import kotlinx.coroutines.CancellationException
+
+internal val LocalCardPage = staticCompositionLocalOf { "" }
+internal val LocalCardParent = staticCompositionLocalOf { "" }
+internal fun qqArtKey(page: String, artist: Boolean, id: String): String? =
+    if (id.isBlank()) null else "qq-art:$page:" + (if (artist) "artist:" else "album:") + id
+
+internal val LocalQqHub = staticCompositionLocalOf<QqHub?> { null }
+
+internal data class QqPlace(val key: String, val kind: QqKind?, val card: QqCard, val list: MusicPlaylistSummary?,
+                            val section: QqLibrarySection? = null, val fromPage: String = "") {
+    @Composable fun label() = when {
+        section != null -> word(section.label)
+        list != null -> word(R.string.qq_playlist)
+        kind != null -> qqDiscoveryTitle(kind)
+        else -> word(R.string.q4_search)
+    }
+}
+internal sealed interface QqPrompt {
+    data class Artist(val credits: List<QqCard>) : QqPrompt
+    data class Comments(val track: Track) : QqPrompt
+    data class Pick(val track: Track) : QqPrompt
+    data class Like(val track: Track) : QqPrompt
+    data class Name(val list: MusicPlaylistSummary?) : QqPrompt
+    data class Confirm(val title: Int, val text: String, val affected: MusicPlaylistSummary? = null,
+                       val submit: suspend QqEdits.() -> Unit) : QqPrompt
+}
+
+internal class QqHub(val vm: QqLibrary, val gateway: QqGateway, private val release: (String) -> Unit,
+                     private val visit: (String) -> Unit) {
+    private var serial = 0L
+    private val path = mutableStateListOf<QqPlace>()
+    var prompt by mutableStateOf<QqPrompt?>(null)
+    private var leaving by mutableStateOf<QqPlace?>(null)
+    fun here(key: String) = path.lastOrNull { it.key == key } ?: leaving?.takeIf { it.key == key }
+    fun parent() = path.getOrNull(path.lastIndex - 1)?.key.orEmpty()
+    fun clear() {
+        leaving = path.lastOrNull()
+        path.forEach { release(it.key) }
+        path.clear()
+        prompt = null
+    }
+    fun pop(): String {
+        leaving = path.removeLastOrNull()?.also { release(it.key) }
+        val next = path.lastOrNull()
+        next?.list?.let { if (it.id != vm.screen.value.opened?.id) vm.open(it) }
+        return next?.key.orEmpty()
+    }
+    private fun push(kind: QqKind?, card: QqCard, list: MusicPlaylistSummary? = null,
+                     section: QqLibrarySection? = null) {
+        if (vm.screen.value.gateway !== gateway) return
+        prompt = null
+        if (path.lastOrNull()?.let {
+            it.section == section && it.kind == kind && it.card.id == card.id && it.list?.id == list?.id
+        } == true) {
+            visit(path.last().key); return
+        }
+        val dest = QqPlace("qq:" + (++serial), kind, card, list, section, path.lastOrNull()?.key.orEmpty())
+        if (path.size >= 18) release(path.removeAt(0).key)
+        path.add(dest)
+        if (list != null) vm.open(list)
+        visit(dest.key)
+    }
+    fun open(kind: QqKind, card: QqCard) = push(kind, card)
+    fun explore(kind: QqKind) = open(kind, QqCard("", ""))
+    fun search() = push(null, QqCard("", ""))
+    fun library(section: QqLibrarySection) = push(null, QqCard("", ""), section = section)
+    fun playlist(item: MusicPlaylistSummary) = push(null, QqCard(item.id.value, item.title), item)
+    fun artists(track: Track) {
+        val rows = track.qqRefs().artists
+        if (rows.size == 1) open(QqKind.ARTIST, rows.first())
+        else if (rows.isNotEmpty()) prompt = QqPrompt.Artist(rows)
+    }
+    fun album(track: Track) { track.qqRefs().album?.let { open(QqKind.ALBUM, it) } }
+}
+
+@Composable internal fun QqHub.Controls(kind: QqKind, item: QqCard) {
+    val state by vm.screen.collectAsStateWithLifecycle()
+    val shelf = state.shelf
+    val artist = kind == QqKind.ARTIST
+    if (!artist && (kind != QqKind.ALBUM || item.numericId <= 0L)) return
+    if ((if (artist) QqGroup.ARTISTS else QqGroup.ALBUMS) in shelf.missing || state.syncing) return
+    val saved = if (artist) shelf.artists.any { it.id == item.id }
+        else shelf.albums.any { it.id == item.id || it.numericId == item.numericId }
+    val action = if (artist) { if (saved) R.string.q4_unfollow else R.string.q4_follow }
+        else if (saved) R.string.q4_unalbum else R.string.q4_savealbum
+    WaveTextButton({
+        prompt = QqPrompt.Confirm(action, item.title) {
+            if (artist) follow(item.id, !saved) else album(item.numericId, !saved)
+        }
+    }) { Text(word(action)) }
+}
+
+@Composable internal fun QqHub.ListControls(original: MusicPlaylistSummary) {
+    val state by vm.screen.collectAsStateWithLifecycle()
+    val shelf = state.shelf
+    val mine = shelf.lists.firstOrNull { it.id == original.id }
+    if (mine != null) {
+        if (mine.isEditable == true) WaveTextButton({ prompt = QqPrompt.Name(mine) }) { Text(word(R.string.q4_rename)) }
+    } else if (!state.syncing && !state.syncError && QqGroup.SAVED !in shelf.missing) {
+        val id = original.id.value.toLongOrNull() ?: return
+        val saved = shelf.saved.any { it.id == original.id }
+        val action = if (saved) R.string.q4_unsave else R.string.q4_save
+        WaveTextButton({ prompt = QqPrompt.Confirm(action, original.title) { saveList(id, !saved) } }) {
+            Text(word(action))
+        }
+    }
+}
+
+@Composable internal fun QqHub.Menu(track: Track, close: () -> Unit) {
+    if (track.sourceId != gateway.owner) return
+    val refs = remember(track.metadataKey) { track.qqRefs() }
+    if (refs.artists.isNotEmpty()) MenuChoice({ Text(word(R.string.q4_artist)) }, { close(); artists(track) }, icon = Icons.Outlined.Person)
+    if (refs.album != null) MenuChoice({ Text(word(R.string.q4_album)) }, { close(); album(track) }, icon = WaveIcons.Album)
+    if ((track.metadataKey.substringBefore('|').toLongOrNull() ?: 0) <= 0) return
+    val state by vm.screen.collectAsStateWithLifecycle()
+    if (state.shelf.lists.any { it.dirId == 201 }) MenuChoice({ Text(word(R.string.q4_heart)) },
+        { close(); prompt = QqPrompt.Like(track) }, icon = WaveIcons.FavoriteBorder)
+    MenuChoice({ Text(word(R.string.q4_add)) }, { close(); prompt = QqPrompt.Pick(track) }, icon = WaveIcons.LibraryMusic)
+    val current = LocalQqList.current
+    if (current?.isEditable == true) MenuChoice({ Text(word(R.string.q4_remove)) }, {
+        close()
+        prompt = QqPrompt.Confirm(R.string.q4_remove, track.title + " · " + current.title, current) {
+            song(current, track, false)
+        }
+    })
+    MenuChoice({ Text(word(R.string.qq_comments)) }, { close(); prompt = QqPrompt.Comments(track) },
+        icon = Icons.Outlined.ChatBubbleOutline)
+}
+
+internal val LocalQqList = staticCompositionLocalOf<MusicPlaylistSummary?> { null }
+
+@Composable internal fun QqHub.Dialogs(player: PlayerModel) {
+    val what = prompt ?: return
+    val state by vm.screen.collectAsStateWithLifecycle()
+    val shelf = state.shelf
+    val res = language().res
+    val close = { prompt = null }
+    fun apply(list: MusicPlaylistSummary?, block: suspend QqEdits.() -> Unit) {
+        if (state.writing || vm.screen.value.writing) return
+        vm.change(gateway, list, block) { ok ->
+            player.message.value = res.getString(if (ok) R.string.q4_changed else R.string.q4_failed)
+        }
+        close()
+    }
+    when (what) {
+        is QqPrompt.Comments -> QqCommentSheet(gateway, what.track, close)
+        is QqPrompt.Artist -> VoyageDialog(close, { Text(word(R.string.q4_artist)) }, {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                what.credits.forEach { a -> CatalogLine(a.asRow(true)) { open(QqKind.ARTIST, a) } }
+            }
+        }, { WaveTextButton(close) { Text(word(R.string.cancel)) } })
+        is QqPrompt.Pick -> VoyageDialog(close, { Text(word(R.string.q4_add)) }, {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                val choices = shelf.lists.filter { it.isEditable == true }
+                if (choices.isEmpty()) Text(word(R.string.q4_no_lists))
+                choices.forEach { list ->
+                    WaveTextButton({ prompt = QqPrompt.Confirm(R.string.q4_add, what.track.title + " · " + list.title, list) {
+                        song(list, what.track, true)
+                    } }) { Text(list.title) }
+                }
+            }
+        }, { WaveTextButton(close) { Text(word(R.string.cancel)) } })
+        is QqPrompt.Name -> {
+            val list = what.list
+            var input by remember(what) { mutableStateOf(list?.title.orEmpty()) }
+            val name = input.trim()
+            val action = if (list == null) R.string.q4_create else R.string.q4_rename
+            VoyageDialog(close, { Text(word(action)) }, {
+                OutlinedTextField(input, { input = it.take(48) }, label = { Text(word(R.string.q4_name)) },
+                    singleLine = true, modifier = Modifier.fillMaxWidth())
+            }, {
+                if (name.isNotEmpty() && name != list?.title && !state.writing) WaveTextButton({
+                    apply(list) { if (list == null) create(name) else rename(list, name) }
+                }) { Text(word(R.string.done)) }
+            }, { WaveTextButton(close) { Text(word(R.string.cancel)) } })
+        }
+        is QqPrompt.Confirm -> VoyageDialog(close, { Text(word(what.title)) },
+            { Text(what.text + "\n\n" + word(R.string.q4_confirm_cloud)) }, {
+                if (!state.writing) WaveTextButton({ apply(what.affected, what.submit) }) { Text(word(what.title)) }
+                else CircularProgressIndicator()
+            }, { WaveTextButton(close) { Text(word(R.string.cancel)) } })
+        is QqPrompt.Like -> {
+            val list = shelf.lists.firstOrNull { it.dirId == 201 }
+            var liked by remember(what) { mutableStateOf<Boolean?>(null) }
+            var failed by remember(what) { mutableStateOf(false) }
+            LaunchedEffect(what) {
+                try { liked = what.track.remoteId in vm.likedSongs(gateway, requireNotNull(list)) }
+                catch (e: CancellationException) { throw e }
+                catch (_: Exception) { failed = true }
+            }
+            val action = when (liked) { true -> R.string.q4_unlike; false -> R.string.q4_like; null -> R.string.q4_heart }
+            VoyageDialog(close, { Text(word(action)) }, {
+                Column { Text(what.track.title)
+                    Spacer(Modifier.height(8.dp))
+                    if (failed) Text(word(R.string.qq_read_error))
+                    else if (liked == null) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    else Text(word(R.string.q4_confirm_cloud))
+                }
+            }, {
+                if (list != null && liked != null && !state.writing) WaveTextButton({
+                    val save = liked == false
+                    apply(list) { song(list, what.track, save) }
+                }) { Text(word(action)) }
+            }, { WaveTextButton(close) { Text(word(R.string.cancel)) } })
+        }
+    }
+}
+internal fun QqCard.asRow(artist: Boolean = false) =
+    CardRow(title, subtitle, (if (artist) "qq:artist:" else "qq:album:") + id, cover)

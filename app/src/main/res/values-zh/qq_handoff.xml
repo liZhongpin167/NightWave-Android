@@ -1,0 +1,8 @@
+<resources>
+    <string name="q7_download">在 QQ 音乐下载</string>
+    <string name="q7_handoff">前往 QQ 音乐，在歌曲页选择下载和音质。可用选项以 QQ 音乐显示为准。</string>
+    <string name="q7_qq_open">打开 QQ 音乐</string>
+    <string name="q7_fallback">无法直接打开 QQ 音乐。可以先打开歌曲网页，再从那里前往客户端。</string>
+    <string name="q7_song_page">打开歌曲页</string>
+    <string name="q7_no_handler">无法打开歌曲页。请在 QQ 音乐中搜索上面的歌曲。</string>
+</resources>

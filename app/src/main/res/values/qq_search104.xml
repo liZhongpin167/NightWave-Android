@@ -1,0 +1,8 @@
+<resources>
+    <string name="qq_search_songs">Songs</string>
+    <string name="qq_search_hint">Search QQ Music</string>
+    <string name="qq_search_lyric_hint">Search by lyrics</string>
+    <string name="qq_search_clear">Clear search</string>
+    <string name="qq_search_hot">Trending on QQ Music</string>
+    <string name="qq_search_failed">Couldn’t load results.</string>
+</resources>

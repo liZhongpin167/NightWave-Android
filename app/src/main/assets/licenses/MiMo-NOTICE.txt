@@ -1,0 +1,11 @@
+# NOTICE
+
+MiMo 音乐（Android）基于开源项目 **MeloX-Android** 二次开发：
+
+- Upstream: https://github.com/MeloX-Third/MeloX-Android
+- License: GNU General Public License v3.0（见 `LICENSE`）
+- 本仓库修改：应用 ID / 名称与图标、主题色与设计令牌、底栏与导航、首页「现在就听」、MiMo 曲库、最近播放存储、QQ 音乐收藏入口及文档。
+
+MeloX-Android 及其上游依赖的版权归各自作者所有。MiMo 音乐与腾讯 / QQ 音乐官方不存在隶属或合作关系。
+
+> 本程序按 GPL-3.0 分发，不提供任何担保。第三方音乐服务接口可能随时变更；请遵守所在地法律与音乐服务条款。

@@ -1,0 +1,28 @@
+<!doctype html><html><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-ORBITNONCE' https://sdk.scdn.co; frame-src https://sdk.scdn.co https://*.spotify.com https://*.scdn.co; connect-src https://*.spotify.com https://*.scdn.co https://*.spotifycdn.com wss://*.spotify.com; img-src data: https://*.scdn.co https://*.spotifycdn.com; worker-src blob:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<style>body{margin:0;color:#85eed2;background:#10243a;font:13px/36px sans-serif;letter-spacing:1px;text-align:center}</style></head>
+<body>SPOTIFY　 /　 WEB PLAYBACK SDK
+<script nonce="ORBITNONCE">
+/*ORBITSDK*/
+function bind(event) {
+  if (typeof event.data !== "string" || !event.data.startsWith("orbit:start:") || !event.ports || event.ports.length!==1 || (event.source && event.source!==window)) return;
+  window.removeEventListener("message", bind);
+  const port=event.ports[0];
+  let pending=[];
+  port.onmessage=e=>{
+    if(typeof e.data==="string" && e.data.startsWith("cmd:")){stop.control(e.data.slice(4));return;}
+    if(e.data==="stop"){stop();port.close();return;}
+    if(typeof e.data==="string" && e.data.startsWith("bearer:")){
+      pending.splice(0).forEach(resolve=>resolve(e.data.slice(7)));
+    }
+  };
+  port.postMessage("bound:");
+  const stop=orbitPlayer((name,id)=>port.postMessage(name+":"+id),()=>new Promise(resolve=>{
+    pending.push(resolve);
+    if(pending.length===1) port.postMessage("token");
+  }),event.data.slice("orbit:start:".length));
+}
+window.addEventListener("message",bind);
+</script></body></html>

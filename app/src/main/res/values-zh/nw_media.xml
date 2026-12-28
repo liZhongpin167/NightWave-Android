@@ -1,0 +1,7 @@
+<resources>
+    <string name="nw_media_channel">音乐播放</string>
+    <string name="nw_media_previous">上一首</string>
+    <string name="nw_media_pause">暂停</string>
+    <string name="nw_media_play">播放</string>
+    <string name="nw_media_next">下一首</string>
+</resources>

@@ -1,0 +1,17 @@
+<resources>
+    <string name="album_cover_description">Album cover</string>
+    <string name="qq_disc_daily">Daily Picks</string>
+    <string name="qq_disc_radio">Radio</string>
+    <string name="qq_disc_charts">Charts</string>
+    <string name="qq_disc_releases">New Albums</string>
+    <string name="qq_disc_new_tracks">New Songs</string>
+    <string name="qq_disc_recommended">Featured Playlists</string>
+    <string name="qq_disc_artist">Artist</string>
+    <string name="qq_disc_album">Album</string>
+    <string name="qq_disc_similar">Similar Artists</string>
+    <string name="qq_disc_popular">Top Songs</string>
+    <string name="qq_disc_next">Add more songs</string>
+    <string name="qq_radio_stalled">No new songs right now.</string>
+    <string name="qq_disc_see_all">See All</string>
+    <string name="qq_disc_error">Couldn’t load this music.</string>
+</resources>

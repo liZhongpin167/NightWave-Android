@@ -1,0 +1,72 @@
+
+## QQ Music preview, Build 103 (2026-12-26)
+
+QQ Music client components under com/lladlam/melox/core are from MiMo Music v1.3.1,
+based on MeloX-Android (https://github.com/MeloX-Third/MeloX-Android), GPL-3.0.
+Original notices and GPL terms are packaged in app/src/main/assets/licenses/MiMo-*.
+Includes QQMusicPhoneAuthClient and its offline tests from the same source.
+Changes: recognize nested verification fields and multiple error hints; specify phone authentication method and login type; show only typed status codes and localized sign-in failures, not raw responses; retain a distinct missing-link verification state; moved blocking playlist reads to IO, added missing-page checks;
+adapted account metadata, playlists and on-demand text lyrics; kept the in-memory
+session model and parser only; added nullable body checks for OkHttp 4; substituted a TLS-only network client and NightWave
+Android Keystore storage. No MiMo resources, account data or binaries are shipped.
+Phone login in Build 103 adapts Melodia by ShuiGongYU/Melodia contributors
+(GPL-3.0), PR #414, QqAuthService.kt, QqCgiClient.kt, QqConfig.kt and QqPhoneAuthTest.kt.
+https://github.com/ShuiGongYU/Melodia/commit/aa3f4006ad1ac67ce787aa0df496d932d7860954
+NightWave changes, 2026-12-26: numbered Android request and response adapters,
+app-local ID, real Android release and NightWave user agent; explicit user confirmation
+after verification, one continuation, legacy response support and offline tests.
+The GPL-3.0 text is included in assets/licenses/MiMo-GPL-3.0.txt.
+
+This combined preview is distributed under GPL-3.0. The MIT license still applies
+to the original standalone NightWave code. No affiliation with Tencent.
+
+MIT License
+
+Copyright (c) 2026 NightWave contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+## QQ Music preview, Build 104 (2026-12-26)
+
+Further adaptations from ShuiGongYU and the Melodia contributors, GPL-3.0:
+https://github.com/ShuiGongYU/Melodia/tree/f4959c756c71b76c359718997880d5f4a23612d4
+Reference services: QqAuthService, QqPlaylistService, QqSearchService, QqDiscoverService,
+QqArtistService, QqAlbumService, QqLikeService and QqCommentService.
+NightWave changes: subset of request and response mappings, account-scoped library,
+pagination, membership, on-demand browsing, confirmed edits, read-only comments,
+time-tagged text layers and integration with the existing player and shared views.
+No Melodia binary, account credentials or music are included in this package.
+License text: assets/licenses/MiMo-GPL-3.0.txt.
+
+## Build 105 · revision 2
+NightWave changes: shared animated headings, native discovery artwork, QQ Music membership
+validity and incremental radio browsing. Existing third-party notices and licenses apply.
+
+## Build 106 · UI preview
+
+NightWave's native Compose surfaces, grouped track lists, theme samples and navigation.
+Design reference: Mochi Compose (https://github.com/feice11/mochi-compose).
+This preview does not bundle Mochi code, demo media, icons or runtime libraries.
+
+## Build 107 · Library and audio preferences
+NightWave changes: shared library navigation and QQ album artwork size selection,
+network-specific playback preferences and rendition reporting. The adapted
+QQMusicPlaybackVkeyClient matches playback metadata to the selected rendition.
+The official QQ Music handoff uses a public song page, not a media URL.
+Existing source attributions and licenses above remain in effect.

@@ -1,0 +1,13 @@
+<resources>
+    <string name="qq_quality_label">QQ Music streaming quality</string>
+    <string name="qq_quality_button">Audio</string>
+    <string name="qq_quality_wifi">Wi-Fi</string>
+    <string name="qq_quality_mobile">Mobile data and other networks</string>
+    <string name="qq_quality_standard">Standard</string>
+    <string name="qq_quality_high">High</string>
+    <string name="qq_quality_lossless">Lossless</string>
+    <string name="qq_quality_unknown">Stream quality unconfirmed</string>
+    <string name="qq_quality_matched">Matched stream: %1$s</string>
+    <string name="qq_quality_fallback">Requested: %1$s · Matched: %2$s</string>
+    <string name="qq_quality_note">Changes apply the next time a track loads. QQ Music may return a lower tier depending on the track and your account. Lossless uses more data.</string>
+</resources>

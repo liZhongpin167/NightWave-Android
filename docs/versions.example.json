@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "package": "io.github.lizhongpin167.nightwave",
+  "channels": {
+    "stable": {
+      "versionCode": 120,
+      "versionName": "1.0.0",
+      "url": "https://updates.example.org/nightwave/NightWave-120.apk",
+      "bytes": 12345678,
+      "sha256": "REPLACE_WITH_SIGNED_APK_SHA256_BEFORE_PUBLISHING",
+      "notes": "在这里填写当前版本真实的更新内容。",
+      "notesEn": "Replace with the actual release notes."
+    },
+    "beta": null,
+    "nightly": null
+  }
+}
