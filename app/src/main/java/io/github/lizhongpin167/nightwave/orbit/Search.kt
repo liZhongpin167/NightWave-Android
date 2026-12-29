@@ -16,6 +16,7 @@ import androidx.compose.runtime.saveable.*
 import androidx.compose.ui.*
 import androidx.compose.ui.unit.*
 import io.github.lizhongpin167.nightwave.ui.*
+import io.github.lizhongpin167.nightwave.ui.Text
 import kotlinx.coroutines.*
 
 import androidx.compose.foundation.text.KeyboardActions
@@ -66,7 +67,7 @@ internal fun searchHeading(catalog:Boolean) =
                 CatalogResults(service,term,type,::rememberQuery,openItem={row,key,songs->
                     when(row.uri?.split(':')?.getOrNull(1)){
                         "track"->c.start(row,if(row in songs)songs else listOf(row)+songs)
-                        "playlist"->c.playlist(row)
+                        "playlist"->c.playlist(row, key.takeIf { !row.image.isNullOrBlank() })
                         "artist"->c.push(row)
                         "album"->c.push(row,key)
                     }
@@ -119,7 +120,8 @@ internal fun searchHeading(catalog:Boolean) =
         if(type==SearchGroup.ALL)data.best?.let{best->
             item("best"){
                 SectionLabel("最佳匹配")
-                CatalogLine(best,"best"+best.uri){open(best,"best"+best.uri)}
+                val key = best.playlistKey(PlaylistEntry.BEST) ?: ("best"+best.uri)
+                CatalogLine(best,key){open(best,key)}
             }
         }
         data.groups.forEach { (group,all)->
@@ -127,7 +129,7 @@ internal fun searchHeading(catalog:Boolean) =
             if(rows.isNotEmpty()){
                 if(type==SearchGroup.ALL)item{SectionLabel(group.label)}
                 items(rows,key={it.uri!!}){item->
-                    val key="result"+item.uri
+                    val key=item.playlistKey(PlaylistEntry.RESULT) ?: ("result"+item.uri)
                     if(group==SearchGroup.SONG) track(item){open(item,key)}
                     else CatalogLine(item,key){open(item,key)}
                 }

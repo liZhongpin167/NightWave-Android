@@ -21,18 +21,35 @@ import androidx.compose.ui.*
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
-import androidx.compose.ui.viewinterop.AndroidView
 import coil.compose.AsyncImage
 import io.github.lizhongpin167.nightwave.R
 import io.github.lizhongpin167.nightwave.data.Appearance
 import io.github.lizhongpin167.nightwave.ui.*
+import io.github.lizhongpin167.nightwave.ui.Text
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.drawscope.scale
 import io.github.lizhongpin167.nightwave.NightWaveApp
+
+private data class OrbitHeader(
+    val title: String?, val sub: Boolean, val search: Boolean, val filter: Boolean,
+    val devices: Boolean, val depth: Int, val index: Int, val playlist: Boolean
+)
+
+// Keep each outgoing label and action bound to its own page, not the new controller state.
+internal fun orbitSlide(timing: NightMotion, forward: Boolean, duration: Int): ContentTransform {
+    val sign = if (forward) 1 else -1
+    val slide = timing.transition<IntOffset>(duration)
+    val enter = slideInHorizontally(slide) { sign * it / 6 } + fadeIn(timing.transition(duration))
+    val exit = slideOutHorizontally(slide) { -sign * it / 6 } + fadeOut(timing.transition(duration))
+    return ContentTransform(enter, exit, sizeTransform = SizeTransform { _, _ -> timing.transition(duration) })
+}
 
 @Composable internal fun OnlineHost(provider:MusicProvider,c:OrbitController,a:Appearance){
     val port=provider.player
@@ -64,6 +81,7 @@ import io.github.lizhongpin167.nightwave.NightWaveApp
         }
     }
     val home = homeLayout(true)
+    val homeHeader = rememberHomeHeader()
     if (c.connected) {
         var libraryOpened by remember(c) { mutableStateOf(false) }
         if (c.tab==1 && !libraryOpened) SideEffect { libraryOpened=true }
@@ -84,19 +102,24 @@ import io.github.lizhongpin167.nightwave.NightWaveApp
     val appearance:()->Unit={settings=true}
     fun select(tab:Int){
         settings=false;setup=false
-        c.trail.clear();c.librarySection=false
-        c.tab=tab;c.search="";c.detail=null;c.detailSource=null;c.searching=false;c.filterLibrary=false
+        c.selectTab(tab)
     }
     val focus = rememberPlayerFocus()
+    val rendered=c.trail.revision
+    val shown=c.trail.entries.lastOrNull()
+    val opened=c.expanded && current!=null
     fun back(){
+        // A header callback or gesture started on the outgoing artist must not
+        // immediately collapse the player that the first Back just restored.
+        if (rendered != c.trail.revision || opened != (c.expanded && current != null)) return
         when{
             focus.active->focus.close()
-            c.expanded->c.expanded=false
-            c.trail.isNotEmpty()->c.trail.removeAt(c.trail.lastIndex)
+            opened->c.expanded=false
+            c.trail.consumeBack(rendered, holdExit = current != null)->Unit
             setup->setup=false
             settings->settings=false
             c.searching->{c.searching=false;c.search=""}
-            c.detail!=null->{c.detail=null;c.detailSource=null;c.search=""}
+            c.detail!=null->{c.detail=null;c.detailSource=null;c.detailArt=null;c.search=""}
             c.filterLibrary->{c.filterLibrary=false;c.search=""}
             c.search!=""->c.search=""
             c.librarySection->c.librarySection=false
@@ -109,6 +132,7 @@ import io.github.lizhongpin167.nightwave.NightWaveApp
     NightWaveTheme(a, art) { dynamic, playerBlur, libraryBlur ->
             val timing = LocalNightMotion.current
             val depth = LocalSheetFrost.current
+            val sheetBack = LocalSheetBackAmount.current
             val tint = MaterialTheme.colorScheme.primary
             val sheetAmount = remember { mutableFloatStateOf(0f) }
             // Keep the player in the same layer when a sheet opens, including
@@ -116,7 +140,8 @@ import io.github.lizhongpin167.nightwave.NightWaveApp
             val behindDialog = if (LocalFlowGlass.current && android.os.Build.VERSION.SDK_INT>=31)
                 Modifier.graphicsLayer {
                     val amount = when {
-                        depth.intValue>0 || overlay!=null -> 1f
+                        overlay != null || depth.intValue > 1 -> 1f
+                        depth.intValue == 1 -> 1f - (sheetBack?.floatValue ?: 0f)
                         !c.deviceSheet -> 0f
                         !timing.enabled -> 1f
                         else -> sheetAmount.floatValue
@@ -126,24 +151,31 @@ import io.github.lizhongpin167.nightwave.NightWaveApp
                         px,px,androidx.compose.ui.graphics.TileMode.Clamp)
                 } else Modifier
             Box(Modifier.fillMaxSize().then(behindDialog)){
-                AndroidView({c.host},Modifier.size(1.dp))
                 val scroll=androidx.compose.runtime.saveable.rememberSaveableStateHolder()
-                val greeting=if(greet)welcomeTitle(page.getString("nick","").orEmpty()) else "NightWave"
-                val opened=c.expanded && current!=null
-                val canFocus = opened
-                LaunchedEffect(canFocus) { if (!canFocus) focus.close() }
+                LaunchedEffect(opened,rendered) {
+                    if (!opened) {
+                        focus.close()
+                        c.trail.finishPlayerReturn()
+                    }
+                }
                 LaunchedEffect(playing.playing){
                     if(playing.playing)c.activity.lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED){ while(true){c.tick();delay(240)} }
                 }
-                PlayerStage(current?.cover,opened,a,playing.playing,!c.deviceSheet && !focus.active,{c.expanded=false},playerBlur){full,links->
+                val playerParent = c.trail.previewsPlayer(shown, opened, current != null)
+                val playerAlbumExit = playerParent && shown?.item?.uri.kind() == "album"
+                CompositionLocalProvider(LocalPlayerAlbumExit provides playerAlbumExit) {
+                PlayerStage(current?.cover,opened,a,playing.playing,!c.deviceSheet && !focus.active,{c.expanded=false},playerBlur,
+                    expand = { c.expanded = true }, backToPlayer = if (playerParent) ::back else null){full,links->
                     if(full && current!=null){
                         focus.Display(opened,current,playing,a,port) {
                             ExpandedPlayer(current,playing,a,port,dynamic,links,opened && !focus.active,
-                                if (canFocus) focus.open else null,
+                                focus.open,
                             queue = if (playing.queueOwner != QueueOwner.NIGHTWAVE) null else { close -> QueuePane(c,close=close) }, close={c.expanded=false})
                         }
                     } else if (!full) LibrarySurface(art, a, libraryBlur) {
-                        val topItem=c.trail.lastOrNull()?.item
+                        // Keep the departing detail under PlayerStage's moving mask.
+                        DisposableEffect(c) { onDispose { c.trail.finishPlayerReturn() } }
+                        val topItem=shown?.item
                         val kind=topItem?.uri.kind()
                         val target=if(kind=="album" || kind=="artist") {
                             val seed=rememberSeed(topItem?.image.orEmpty())
@@ -154,46 +186,97 @@ import io.github.lizhongpin167.nightwave.NightWaveApp
                             val shade=sky.value
                             if(shade.alpha>0f)drawRect(Brush.verticalGradient(listOf(shade,shade.copy(alpha=0f))))
                         })
-                        WaveFrame(current,playing,port,a,links,c.tab,c.tab.toFloat(),::select,
-                            { c.expanded = true },enabled=c.connected) { dock ->
+                        val restoring = c.accountState == SpotifyAccountState.RESTORING
+                        val needsSetup = c.accountState == SpotifyAccountState.SETUP
+                        WaveFrame(current,playing,port,a,links,c.tab,c.tab.toFloat(),{ if (c.connected) select(it) },
+                            { c.expanded = true },enabled=!needsSetup) { dock ->
                         Column(Modifier.fillMaxSize().statusBarsPadding().imePadding()){
-                            val sub=c.trail.isNotEmpty() || c.librarySection || setup || settings || c.detail!=null || c.searching || !c.connected
-                            Line(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=if(LocalShortWindow.current) 2.dp else 9.dp),verticalAlignment=Alignment.CenterVertically){
-                                if(sub)PlayerButton(WaveIcons.Back,"返回",a.motion,::back)
-                                Column(Modifier.weight(1f).padding(start=6.dp)){
-                                    val heading=when{
-                                        c.trail.lastOrNull()?.let { it.fromSong || it.item.uri?.startsWith("spotify:artist:")==true } == true -> displayLabel("歌手")
-                                        c.trail.isNotEmpty()->c.trail.last().item.title
-                                        setup || !c.connected->io.github.lizhongpin167.nightwave.ui.displayLabel("Spotify 设置")
-                                        settings->io.github.lizhongpin167.nightwave.ui.displayLabel("外观与动效")
-                                        c.searching->displayLabel(searchHeading(c.catalog))
-                                        c.detail!=null->displayLabel(c.detailTitle)
-                                        c.librarySection->displayLabel(c.libraryTab.label)
-                                        c.tab==1->io.github.lizhongpin167.nightwave.ui.displayLabel("音乐库")
-                                        c.tab==2->io.github.lizhongpin167.nightwave.ui.displayLabel("管理")
-                                        else->greeting
+                            val sub=shown!=null || c.librarySection || setup || settings || c.detail!=null || c.searching || (needsSetup && c.tab!=1)
+                            val libraryRoot = c.tab == 1 && !sub
+                            val heading=when{
+                                !sub && c.tab==0 -> null
+                                shown?.let { it.fromSong || it.item.uri?.startsWith("spotify:artist:")==true } == true -> displayLabel("歌手")
+                                shown!=null->shown.item.title
+                                setup || (needsSetup && !libraryRoot)->io.github.lizhongpin167.nightwave.ui.displayLabel("Spotify 设置")
+                                settings->io.github.lizhongpin167.nightwave.ui.displayLabel("外观与动效")
+                                c.searching->displayLabel(searchHeading(c.catalog))
+                                c.detail!=null->displayLabel(c.detailTitle)
+                                c.librarySection->displayLabel(c.libraryTab.label)
+                                c.tab==1->io.github.lizhongpin167.nightwave.ui.displayLabel("音乐库")
+                                c.tab==2->io.github.lizhongpin167.nightwave.ui.displayLabel("管理")
+                                else->io.github.lizhongpin167.nightwave.ui.homePrompt()
+                            }
+                            val header = OrbitHeader(
+                                heading, sub,
+                                !needsSetup && shown==null && !settings && !setup && c.detail==null && !c.searching && c.tab!=2,
+                                c.librarySection, !needsSetup && !settings && !setup && (sub || c.tab!=1),
+                                when {
+                                    shown!=null -> 3 + c.trail.entries.size
+                                    c.detail!=null || c.searching -> 2
+                                    sub -> 1
+                                    else -> 0
+                                },
+                                if(c.librarySection) c.libraryTab.ordinal else c.tab,
+                                c.detailArt!=null || kind=="playlist"
+                            )
+                            AnimatedContent(header, Modifier.fillMaxWidth().then(links.header),
+                                contentKey = { if (it.index == 1 && !it.sub) "library" else it },
+                                contentAlignment=Alignment.CenterStart, transitionSpec={
+                                    val peer = targetState.depth == initialState.depth
+                                    val forward = if(peer) targetState.index >= initialState.index else targetState.depth > initialState.depth
+                                    val duration = when {
+                                        peer -> NightMotion.PEER
+                                        timing.decorative && (initialState.playlist || targetState.playlist) -> NightMotion.ART
+                                        else -> NightMotion.PAGE
                                     }
-                                    WavePageTitle(heading, sub, Modifier.fillMaxWidth())
+                                    orbitSlide(timing, forward, duration)
+                                }, label="Spotify header") { bar ->
+                                val frame = when {
+                                    !bar.sub && bar.index == 1 -> Modifier.padding(vertical = 10.dp).heightIn(min = 48.dp)
+                                    bar.title != null -> Modifier.padding(vertical = if (LocalShortWindow.current) 2.dp else 9.dp)
+                                        .heightIn(min = if (LocalShortWindow.current || LocalPageWidth.current < 340) 56.dp else 64.dp)
+                                    LocalShortWindow.current -> Modifier.padding(vertical = 2.dp)
+                                    else -> homeHeader.inset
                                 }
-                                if(c.connected && c.trail.isEmpty() && !settings && c.detail==null && !c.searching && c.tab!=2){
-                                    PlayerButton(Icons.Outlined.Search,if(c.librarySection)"筛选音乐库" else "搜索音乐",a.motion,{
-                                        c.search=""
-                                        if(c.librarySection)c.filterLibrary=!c.filterLibrary else {c.catalog=true;c.searching=true}
-                                    })
-                                    Spacer(Modifier.width(8.dp))
+                                Line(Modifier.fillMaxWidth().pageInput(bar==header).padding(horizontal = 16.dp).then(frame),
+                                    verticalAlignment=Alignment.CenterVertically){
+                                    if(bar.sub) PlayerButton(WaveIcons.Back,"返回",a.motion,::back)
+                                    if(bar.title==null) {
+                                        HomeIdentity(c.profile, c.profileImage, greet, Modifier.weight(1f).then(homeHeader.identity), owner=c.portraitOwner)
+                                    } else WavePageTitle(bar.title, bar.sub, Modifier.weight(1f).padding(start=6.dp))
+                                    if(bar.search) {
+                                        PlayerButton(Icons.Outlined.Search,if(bar.filter)"筛选音乐库" else "搜索音乐",a.motion,{
+                                            c.search=""
+                                            if(bar.filter)c.filterLibrary=!c.filterLibrary else {c.catalog=true;c.searching=true}
+                                        }, enabled = c.connected)
+                                        Spacer(Modifier.width(8.dp))
+                                    }
+                                    if(bar.devices) PlayerButton(Icons.Outlined.Devices,"切换设备",a.motion,c::showDevices,foreground=tint,enabled=c.connected)
                                 }
-                                if(c.connected && !settings && !setup && (sub || c.tab!=1)) PlayerButton(Icons.Outlined.Devices,"切换设备",a.motion,c::showDevices,foreground=tint)
                             }
                             if(!c.connected) {
-                                Column(Modifier.weight(1f).fillMaxWidth().libraryArrival(c.tab == 1)) {
-                                    if (c.tab == 1) Box(Modifier.padding(horizontal = 18.dp)) { LibrarySwitcher() }
-                                    SpotifySetup(c,provider.account) { overlay=Overlay.SignOut }
+                                Box(Modifier.weight(1f).fillMaxWidth()) {
+                                    LibraryLanding(libraryRoot) {
+                                        if (restoring) LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 16.dp).testTag("spotify-restoring"))
+                                        else SpotifySetup(c, provider.account) { overlay=Overlay.SignOut }
+                                    }
                                 }
+                                if (restoring) dock()
                             } else{
-                                if(!settings && !setup && !(c.tab==2 && !sub && c.status.contains("可重试")) && c.status!="曲库已更新" && c.status.isNotBlank() && !(c.trail.isNotEmpty() && c.status==NETWORK_ERROR))
-                                    Text(displayLabel(c.status),Modifier.padding(horizontal=22.dp,vertical=4.dp),fontSize=13.sp,color=tint)
+                                val statusLine: @Composable () -> Unit = {
+                                    if(!settings && !setup && !(c.tab==2 && !sub && c.status.contains("可重试")) && c.status!="曲库已更新" && c.status.isNotBlank() && !(shown!=null && c.status==NETWORK_ERROR))
+                                        Text(displayLabel(c.status),Modifier.padding(horizontal=22.dp,vertical=4.dp),fontSize=13.sp,color=tint)
+                                }
+                                if (!libraryRoot) statusLine()
                                 Box(Modifier.weight(1f)){
-                                    val route=when{setup->"spotify";settings->"appearance";c.searching->"search";c.detail!=null->"playlist";c.librarySection->"collection";else->"tabs"}
+                                    val route=when {
+                                        setup -> "spotify"
+                                        settings -> "appearance"
+                                        c.searching -> "search"
+                                        c.detail != null -> if (c.detailArt != null) "playlist" else "detail"
+                                        c.librarySection -> "collection"
+                                        else -> "tabs"
+                                    }
                                     val body:@Composable (String)->Unit={ entry ->
                                         when(entry){
                                             "spotify"->SpotifySetup(c,provider.account) { overlay=Overlay.SignOut }
@@ -202,29 +285,43 @@ import io.github.lizhongpin167.nightwave.NightWaveApp
                                             }
                                             "search"->SearchPane(c,provider.search)
                                             "collection"->scroll.SaveableStateProvider("collection") { CollectionPane(c) }
-                                            "playlist"->{
+                                            "playlist", "detail"->{
                                                 // Keep the outgoing content until the return animation finishes.
-                                                val snapshot = remember { c.detail to c.detailSource }
-                                                val detail = c.detail ?: snapshot.first
-                                                val source = if (c.detail != null) c.detailSource else snapshot.second
-                                                if (detail != null) key(source?.uri) { DetailPane(c,detail,source) }
+                                                val snapshot = remember { mutableStateOf(Triple(c.detail, c.detailSource, c.detailArt)) }
+                                                val live = c.detail
+                                                if (live != null && entry == route) {
+                                                    val latest = Triple(live, c.detailSource, c.detailArt)
+                                                    SideEffect { snapshot.value = latest }
+                                                }
+                                                val detail = c.detail ?: snapshot.value.first
+                                                val source = if (c.detail != null) c.detailSource else snapshot.value.second
+                                                val art = if (c.detail != null) c.detailArt else snapshot.value.third
+                                                if (detail != null) key(source?.uri) { DetailPane(c,detail,source, art = art) }
                                             }
                                             else -> NightTabs(c.tab, !opened && !sub && route == "tabs", ::back) { tab ->
                                                 scroll.SaveableStateProvider(tab) {
                                                     when (tab) {
                                                         2 -> OnlineSettings(c,greet,welcome,appearance,{setup=true}){overlay=it}
-                                                        1 -> Box(Modifier.fillMaxSize().libraryArrival(true)) { LibraryHub(c,provider.library) }
-                                                        else -> HomePane(c, home)
+                                                        1 -> LibraryLanding {
+                                                            Column(Modifier.fillMaxSize()) {
+                                                                if (libraryRoot) statusLine()
+                                                                LibraryHub(c,provider.library)
+                                                            }
+                                                        }
+                                                        else -> HomePane(c, home, homeHeader)
                                                     }
                                                 }
                                             }
                                         }
                                     }
-                                    BrowseHost(c,provider.catalog,!opened,::back) {
+                                    // A player-owned detail previews the real player, not the browser underneath it.
+                                    BrowseHost(c,provider.catalog,!opened && !playerParent,::back) {
                                         val parent = if (c.librarySection && route != "collection") "collection" else "tabs"
-                                        val canPop = !opened && c.trail.isEmpty() && route != "tabs" &&
+                                        val canPop = !opened && shown==null && route != "tabs" &&
                                             (route != "collection" || !c.filterLibrary && c.search.isBlank())
-                                        if(a.motion)SlidePage(route, parent, canPop, ::back, body)
+                                        if(a.motion) ArtworkPage(route, parent, canPop, ::back,
+                                            playlistCover = { from, to -> from == "playlist" || to == "playlist" },
+                                            body = body)
                                         else body(route)
                                     }
                                     SnackbarHost(notice, Modifier.align(Alignment.BottomCenter)) { data ->
@@ -239,6 +336,7 @@ import io.github.lizhongpin167.nightwave.NightWaveApp
                         }
                         }
                     }
+                }
                 }
             }
             if (c.deviceSheet) CompositionLocalProvider(LocalQueueAmount provides sheetAmount) {
@@ -266,7 +364,7 @@ import io.github.lizhongpin167.nightwave.NightWaveApp
 }
 @Composable internal fun Thumb(url:String?,size:Dp){
     if (url.isNullOrBlank()) {
-        Box(Modifier.size(size).background(Accent.copy(alpha = .12f), RoundedCornerShape(10.dp)),
+        Box(Modifier.size(size).background(Accent.copy(alpha = .12f), artworkShape()),
             contentAlignment = Alignment.Center) {
             Icon(WaveIcons.Album, displayLabel("封面"), Modifier.size(size * .50f), tint = Accent)
         }
@@ -276,7 +374,7 @@ import io.github.lizhongpin167.nightwave.NightWaveApp
     val pixels=with(androidx.compose.ui.platform.LocalDensity.current){size.roundToPx()}
     val thumbnail=remember(url,pixels){coil.request.ImageRequest.Builder(context)
         .data(url).size(pixels).crossfade(false).build()}
-    AsyncImage(thumbnail,displayLabel("封面"),Modifier.size(size).clip(waveShape(10.dp)).background(Color(0x203c4f68)),contentScale=ContentScale.Fit)
+    AsyncImage(thumbnail,displayLabel("封面"),Modifier.size(size).clip(artworkShape()).background(Color(0x203c4f68)),contentScale=ContentScale.Fit)
 }
 @Composable internal fun Caption(row:Row,modifier:Modifier){
     Column(modifier){
@@ -285,6 +383,9 @@ import io.github.lizhongpin167.nightwave.NightWaveApp
     }
 }
 @Composable internal fun Track(c:OrbitController,row:Row,run:()->Unit){
+    Track(c,row,null,run)
+}
+@Composable internal fun Track(c:OrbitController,row:Row,albumOrigin:String?,run:()->Unit){
     val eligible by remember(c,row.uri) { derivedStateOf {
         val cursor=c.queue.cursor(c.track)
         row.uri?.startsWith("spotify:track:")==true && cursor.valid && c.track?.shuffle==false &&
@@ -294,8 +395,9 @@ import io.github.lizhongpin167.nightwave.NightWaveApp
     if(insert && eligible) QueuePane(c,row){insert=false}
     QueueSwipe(eligible,null,{insert=true}) {
         Line(Modifier.fillMaxWidth().then(if (row.uri != null) Modifier.waveClick(onClick = run) else Modifier).padding(vertical=6.dp),verticalAlignment=Alignment.CenterVertically){
-            Thumb(row.image,48.dp)
-            Caption(row,Modifier.weight(1f).padding(horizontal=12.dp))
+            if (albumOrigin == null) Thumb(row.image,48.dp)
+            else Box(Modifier.coverTravel(albumOrigin), propagateMinConstraints = true) { Thumb(row.image,48.dp) }
+            Caption(row,Modifier.weight(1f).padding(start=12.dp,end=8.dp))
             val active by remember(c, row) { derivedStateOf {
                 val state = c.state.value
                 val index = c.queue.cursor(c.track).index
@@ -307,7 +409,15 @@ import io.github.lizhongpin167.nightwave.NightWaveApp
                 if(active) PlayingMark(LocalRowPlayback.current.playing,Accent)
                 else if(c.membership[row.uri] ?: (row.uri?.let { it in c.savedIds } == true))Icon(Icons.Outlined.Favorite,displayLabel("已收藏"),Modifier.size(16.dp),tint=Accent)
             }
-            if(row.uri!=null) WaveIconButton({c.moreSong=row}, quiet=true){Icon(Icons.Outlined.MoreHoriz,displayLabel("歌曲选项"),Modifier.size(21.dp))}
+            Spacer(Modifier.width(4.dp))
+            // Keep the 48dp touch and accessibility bounds. Scale only the glass
+            // and its pressed state to 36dp, compensating the glyph to stay 21dp.
+            if (row.uri != null) WaveIconButton({ c.moreSongOrigin = albumOrigin; c.moreSong = row },
+                Modifier.size(48.dp).drawWithContent {
+                    scale(.75f) { this@drawWithContent.drawContent() }
+                }, quiet = true) {
+                Icon(Icons.Outlined.MoreHoriz, displayLabel("歌曲选项"), Modifier.size(28.dp))
+            } else Spacer(Modifier.size(48.dp))
         }
     }
 }
@@ -337,8 +447,7 @@ import io.github.lizhongpin167.nightwave.NightWaveApp
     }
 }
 
-@Composable private fun HomePane(c:OrbitController,home:List<Slot>){
-    val state=rememberLazyListState()
+@Composable private fun HomePane(c:OrbitController,home:List<Slot>,header:HomeHeader){
     val quickCols=(LocalPageWidth.current / 224).coerceIn(2,4)
     val saved=c.saved?.rows.orEmpty()
     val lists=c.lists?.rows.orEmpty()
@@ -367,7 +476,7 @@ import io.github.lizhongpin167.nightwave.NightWaveApp
             Block.ARTISTS -> c.push(row)
             Block.RECORDS -> c.showSongs(row.title,records.first{it.face===row}.tracks)
             Block.ALBUMS -> c.openAlbum(row)
-            Block.LISTS -> c.playlist(row)
+            Block.LISTS -> c.playlist(row, row.playlistKey(PlaylistEntry.HOME))
             else -> c.start(row,rows)
         }
     }
@@ -375,7 +484,7 @@ import io.github.lizhongpin167.nightwave.NightWaveApp
         val rows=if(section==Block.RECORDS) faces else c.feeds[section].orEmpty()
         FeedSheet(section, rows, {browse=null}) { open(section,it,rows) }
     }
-    LazyColumn(Modifier.fillMaxSize(),state=state,contentPadding=PaddingValues(19.dp,0.dp,19.dp,12.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
+    LazyColumn(Modifier.fillMaxSize().then(header.content),state=header.list,contentPadding=PaddingValues(19.dp,0.dp,19.dp,12.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
         // Hold the first visible key while asynchronous feeds replace the empty home.
         // Without an anchor LazyColumn keeps the customization footer in view.
         item("home-origin") { Spacer(Modifier.height(1.dp)) }
@@ -407,7 +516,7 @@ import io.github.lizhongpin167.nightwave.NightWaveApp
                                 val item=shortcuts[index]
                                 QuickTile(item,Modifier.weight(1f)){
                                     if(item==null){c.catalog=false;c.search="";c.searching=true}
-                                    else c.playlist(item)
+                                    else c.playlist(item, item.playlistKey(PlaylistEntry.SHORTCUT))
                                 }
                             }
                         }
@@ -452,7 +561,8 @@ import io.github.lizhongpin167.nightwave.NightWaveApp
                         }
                     } else item("rail-"+block.name) {
                         if(block==Block.ALBUMS)AlbumStrip(c,rows.take(slot.count),"home")
-                        else PlaylistRail(rows.take(slot.count),block==Block.ARTISTS){open(block,it,rows)}
+                        else PlaylistRail(rows.take(slot.count),block==Block.ARTISTS,
+                            if (block == Block.LISTS) PlaylistEntry.HOME else null){open(block,it,rows)}
                     }
                 }
             }
@@ -546,20 +656,10 @@ import io.github.lizhongpin167.nightwave.NightWaveApp
 }
 
 @Composable internal fun QuickTile(row:Row?,modifier:Modifier,savedTitle:String="我的收藏",open:()->Unit){
-    val inset=6.dp
-    val side=50.dp
-    val shape=waveShape(10.dp+inset)
-    val title=row?.title ?: displayLabel(savedTitle)
-    val singleWord=title.all { it.code in 33..126 }
-    Line(modifier.glassPanel(shape,MaterialTheme.colorScheme.surface)
-        .waveClick(onClick=open).padding(inset),verticalAlignment=Alignment.CenterVertically){
-        if(row==null)Box(Modifier.size(side).background(
-            Brush.linearGradient(listOf(Color(0xff7463cb),Color(0xffabbcea))),RoundedCornerShape(10.dp)),
-            contentAlignment=Alignment.Center){Icon(WaveIcons.Favorite,null,tint=Color.White)}
-        else Thumb(row.image,side)
-        Text(title,Modifier.weight(1f).padding(start=8.dp),
-            fontSize=if(singleWord && title.length>=10)12.sp else 13.sp,letterSpacing=0.sp,
-            fontWeight=FontWeight.SemiBold,lineHeight=17.sp,maxLines=if(singleWord)1 else 2,
-            overflow=TextOverflow.Ellipsis)
-    }
+    GalleryShortcut(row?.title ?: displayLabel(savedTitle), modifier, artwork = { art ->
+        if (row == null) Box(art.background(
+            Brush.linearGradient(listOf(Color(0xff7463cb), Color(0xffabbcea)))),
+            contentAlignment = Alignment.Center) { Icon(WaveIcons.Favorite, null, tint = Color.White) }
+        else Box(art.orbitArtwork(row.playlistKey(PlaylistEntry.SHORTCUT))) { Thumb(row.image, 50.dp) }
+    }, open = open)
 }

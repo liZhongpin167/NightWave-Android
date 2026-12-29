@@ -133,7 +133,7 @@
     <string name="theme">主题配色</string>
     <string name="prism">流彩玻璃</string>
     <string name="black">纯黑</string>
-    <string name="white">纯白</string>
+    <string name="white">柔白</string>
     <string name="accent">主题色</string>
     <string name="auto">自动</string>
     <string name="motion">界面与背景动效</string>
@@ -323,8 +323,8 @@
     <string name="tasks">下载任务</string>
     <string name="clear_lyrics">歌词与按钮保持清晰</string>
     <string name="background_shared">首页、音乐库和管理共用，播放页单独设置</string>
-    <string name="cache_usage">已使用 %1$.1f MB</string>
-    <string name="cache_small">已使用不到 0.1 MB</string>
+    <string name="cache_usage">已缓存 %1$.1f MB</string>
+    <string name="cache_small">已缓存不到 0.1 MB</string>
     <string name="cache_reading">正在读取缓存…</string>
     <string name="cache_unavailable">暂时无法读取缓存大小</string>
     <string name="cache_clear_now">立即清理缓存</string>
@@ -387,9 +387,12 @@
     <string name="s_select_cover">选择封面</string>
     <string name="service_current">当前音源</string>
     <string name="service_local">本机与私人服务器</string>
-    <string name="service_spotify">歌单与收藏</string>
+    <string name="service_spotify">连接您的 Spotify 曲库</string>
     <string name="service_apple">个人音乐资料库</string>
-    <string name="service_help">在「我的音乐」中管理本机音乐和服务器。</string>
+    <string name="service_local_intro">播放个人曲库</string>
+    <string name="service_help">在「音源管理」中添加或切换音源。</string>
+    <string name="service_spotify_help">收听您的 Spotify 歌单、收藏的歌曲和专辑。</string>
+    <string name="service_qq_help">收听 QQ 音乐里的「我喜欢」和您创建的歌单。</string>
     <string name="service_switch_to">切换到%1$s</string>
     <string name="service_open_in">在%1$s打开</string>
     <string name="spotify_guide">如何获取 Client ID</string>
@@ -401,7 +404,7 @@
     <string name="spotify_guide_note">开发模式下，应用所有者和在线播放账号需有 Premium。</string>
     <string name="qq_title">QQ 音乐</string>
     <string name="qq_intro">登录后收听收藏和歌单</string>
-    <string name="qq_short">收藏与歌单</string>
+    <string name="qq_short">连接您的 QQ 音乐曲库</string>
     <string name="qq_voyage_methods">手机号、QQ 或微信扫码登录</string>
     <string name="qq_voyage_later">稍后登录</string>
     <string name="qq_voyage_preview">首次启航时可用手机号登录，或用 QQ、微信扫码。重看引导不会切换账号。</string>
@@ -431,7 +434,8 @@
     <string name="qq_filter">在歌单里搜索</string>
     <string name="qq_no_songs">这里还没有歌曲</string>
     <string name="qq_logout">退出 QQ 音乐账号</string>
-    <string name="qq_logout_detail">将停止 QQ 音乐播放，移除本机授权与该账号的曲目缓存。不会修改云端曲库。</string>
+    <string name="qq_logout_title">您确定吗？</string>
+    <string name="qq_logout_detail">将停止 QQ 音乐播放，移除本机授权与该账号的曲目缓存。</string>
     <string name="qq_vip">QQ 音乐会员</string>
     <string name="qq_super">超级会员</string>
     <string name="qq_standard">平台未报告有效会员</string>
@@ -512,7 +516,8 @@
     <string name="qq_missing_session">平台未返回完整登录授权，请改用扫码登录。</string>
     <string name="qq_restore_error">夜航未能在本机保存登录授权。</string>
     <string name="qq_auth_error">本次登录未完成，请改用扫码。</string>
-    <string name="effects_scope">本机音乐、音乐服务器和 QQ 音乐共用这些设置。Spotify 和 Apple Music 的音效由各自平台控制。</string>
+    <string name="effects_scope">这些设置适用于本机音乐、音乐服务器和 QQ 音乐，不影响 Spotify。</string>
+    <string name="effects_scope_with_apple">这些设置适用于本机音乐、音乐服务器和 QQ 音乐。Spotify 和 Apple Music 的音效由各自平台控制。</string>
     <string name="up_current">当前版本</string>
     <string name="up_saved_downloads">安装包已验签，也可从「下载」手动安装。</string>
     <string name="up_install">安装更新</string>

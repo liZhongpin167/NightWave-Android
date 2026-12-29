@@ -90,7 +90,7 @@ internal fun UiLanguage.label(key:String):String {
         "液态玻璃" -> R.string.glass
         "流彩玻璃" -> R.string.prism
         "纯黑" -> R.string.black
-        "纯白" -> R.string.white
+        "柔白" -> R.string.white
         "主题色" -> R.string.accent
         "界面与背景动效" -> R.string.motion
         "触感反馈" -> R.string.touch

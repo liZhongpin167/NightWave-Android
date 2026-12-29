@@ -11,6 +11,7 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalAccessibilityManager
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.core.view.ViewCompat
@@ -25,11 +26,13 @@ internal const val PLAYER_IDLE_MS = 5000L
 
 internal class PlayerChrome(val surface: Modifier, val header: Modifier, val hidden: Boolean)
 
-// Only the expanded tablet player owns this timer. Position ticks, artwork changes and
+// Expanded tablets and landscape phones own this timer. Position ticks, artwork changes and
 // automatic track changes must NOT reveal the toolbar. Never hide the navigation bar.
 @OptIn(ExperimentalLayoutApi::class)
 @Composable internal fun rememberPlayerChrome(active: Boolean): PlayerChrome {
-    if (!LocalTablet.current) return PlayerChrome(Modifier.safeDrawingPadding(), Modifier, false)
+    val config = LocalConfiguration.current
+    if (!LocalTablet.current && config.screenWidthDp <= config.screenHeightDp)
+        return PlayerChrome(Modifier.safeDrawingPadding(), Modifier, false)
     val activity = LocalActivity.current
     val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
     val window = activity?.window
@@ -56,7 +59,7 @@ internal class PlayerChrome(val surface: Modifier, val header: Modifier, val hid
     val hidden = enabled && idle
     val timing = LocalNightMotion.current
     val opacity = animateFloatAsState(if (hidden) 0f else 1f,
-        timing.transition(if (hidden) 380 else 145), label = "player chrome")
+        timing.travel(if (hidden) 360 else 265), label = "player chrome")
     DisposableEffect(window, hidden) {
         if (!hidden || window == null) return@DisposableEffect onDispose {}
         val view = window.decorView
@@ -83,7 +86,10 @@ internal class PlayerChrome(val surface: Modifier, val header: Modifier, val hid
             }
         } finally { pressed = false }
     }.windowInsetsPadding(WindowInsets.safeDrawing.union(WindowInsets.statusBarsIgnoringVisibility))
-    val header = Modifier.graphicsLayer { alpha = opacity.value }
+    val header = Modifier.graphicsLayer {
+        alpha = opacity.value
+        translationY = if (timing.decorative) -size.height * (1f - opacity.value) else 0f
+    }
         .then(if (hidden) Modifier.clearAndSetSemantics {} else Modifier)
     return PlayerChrome(surface, header, hidden)
 }

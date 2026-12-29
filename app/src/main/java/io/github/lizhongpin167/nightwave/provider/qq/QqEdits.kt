@@ -9,10 +9,14 @@ import java.io.IOException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 
 private const val LIKED_DIR = 201
 private const val LIST_WRITE = "music.musicasset.PlaylistBaseWrite"
+
+/** An explicit business refusal, distinct from a missing or unreadable acknowledgement. */
+internal class QqWriteRejected : IOException("QQ Music rejected this change")
 
 /** Called only for an explicit user action. One write per action, no optimistic success or retries. */
 internal class QqEdits(
@@ -60,15 +64,18 @@ internal class QqEdits(
         require(id != null && id > 0)
         val type = track.qqRefs().type
         require(type >= 0)
-        val writeType = when (type) {
+        // The system collection is addressed by directory, not by its readable playlist ID.
+        val liked = list.dirId == LIKED_DIR
+        val writeType = if (liked) type else when (type) {
             0, 1 -> 0
             5, 111, 112, 113 -> type
             else -> 1
         }
         val item = JSONObject().put("songId", id).put("songType", writeType)
-        send("music.musicasset.PlaylistDetailWrite", if (add) "AddSonglist" else "DelSonglist",
-            JSONObject().put("dirId", list.dirId).put("tid", tid).put("bFmtUtf8", true)
-                .put("v_songInfo", JSONArray().put(item)))
+        val body = JSONObject().put("dirId", list.dirId).put("tid", if (liked) 0L else tid)
+            .put("bFmtUtf8", true).put("v_songInfo", JSONArray().put(item))
+        if (liked) body.put("source", "normal")
+        send("music.musicasset.PlaylistDetailWrite", if (add) "AddSonglist" else "DelSonglist", body)
     }
 
     suspend fun album(id: Long, save: Boolean) {
@@ -95,13 +102,30 @@ internal class QqEdits(
 
     private suspend fun send(module: String, method: String, body: JSONObject, status: String = "retCode") {
         currentCoroutineContext().ensureActive()
-        val response = write(module, method, body)
+        val response = try {
+            write(module, method, body)
+        } catch (_: JSONException) {
+            currentCoroutineContext().ensureActive()
+            throw IOException("QQ Music returned an unreadable write response")
+        }
         currentCoroutineContext().ensureActive()
         // A successful HTTP response and envelope do not imply a successful business operation.
-        if (response.opt(status)?.toString() != "0" ||
-            listOf("code", "retCode", "retcode").any { response.has(it) && response.opt(it)?.toString() != "0" } ||
-            response.keys().asSequence().any { it.startsWith("v_failed") && response.optJSONArray(it)?.length() != 0 }
-        ) throw IOException("QQ Music did not confirm this change")
+        var confirmed = response.has(status)
+        for (field in setOf(status, "code", "retCode", "retcode")) {
+            if (!response.has(field)) continue
+            val raw = response.opt(field)?.toString()
+            if (raw == "0") continue
+            val code = raw?.toLongOrNull()
+            if (code != null && code != 0L) throw QqWriteRejected()
+            confirmed = false
+        }
+        for (field in response.keys()) {
+            if (!field.startsWith("v_failed")) continue
+            val failures = response.optJSONArray(field)
+            if (failures == null) confirmed = false
+            else if (failures.length() > 0) throw QqWriteRejected()
+        }
+        if (!confirmed) throw IOException("QQ Music did not confirm this change")
     }
 
     private fun validName(value: String) = value.trim().also { name ->

@@ -1,16 +1,21 @@
 package io.github.lizhongpin167.nightwave.ui
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -49,7 +54,7 @@ internal fun queueEntries(ids: List<String>): List<QueueEntry> {
     val loaded by model.tracks.collectAsStateWithLifecycle()
     val library = remember(loaded) { loaded.orEmpty().associateBy(Track::id) }
     val recent = remember(library) { library.values.filter { it.recent > 0 }.sortedByDescending { it.recent } }
-    var showHistory by remember { mutableStateOf(false) }
+    var showHistory by rememberSaveable { mutableStateOf(false) }
     fun readIds() = List(player.mediaItemCount) { player.getMediaItemAt(it).mediaId }
     var timeline by remember(player) { mutableStateOf(readIds()) }
     var playingIndex by remember(player) { mutableIntStateOf(player.currentMediaItemIndex) }
@@ -107,8 +112,8 @@ internal fun queueEntries(ids: List<String>): List<QueueEntry> {
             }
         }
         if(history && recent.isEmpty()) Text(displayLabel("暂无播放记录"),Modifier.padding(16.dp))
-        key(history) {
-            val scroll = rememberQueueScroll(QueueCursor(ids.size, index), !history)
+        rememberSaveableStateHolder().SaveableStateProvider(history) {
+            val scroll = rememberQueueScroll(QueueCursor(ids.size, index), !history, ids.getOrNull(index))
             LazyColumn(state=scroll, contentPadding=PaddingValues(bottom=18.dp)) {
                 itemsIndexed(rows, key = { _, item -> item.key }) { i, item ->
                     val id = item.id
@@ -153,16 +158,27 @@ internal fun queueEntries(ids: List<String>): List<QueueEntry> {
     }
 }
 
-@Composable internal fun rememberQueueScroll(cursor: QueueCursor, follow: Boolean = true): LazyListState {
+@Composable internal fun rememberQueueScroll(
+    cursor: QueueCursor, follow: Boolean = true, playingId: String? = null
+): LazyListState {
     val scroll = rememberLazyListState()
-    LaunchedEffect(cursor, follow) {
-        if (follow && cursor.valid) scroll.scrollToItem(cursor.firstVisible)
+    // Restoring the sheet or switching tabs isn't a playback change. Don't overwrite
+    // the restored item and pixel offset until the playback cursor actually moves.
+    var lastIndex by rememberSaveable { mutableIntStateOf(-1) }
+    var lastId by rememberSaveable { mutableStateOf<String?>(null) }
+    LaunchedEffect(cursor, follow, playingId) {
+        if (follow && cursor.valid && (lastIndex != cursor.index || lastId != playingId)) {
+            scroll.scrollToItem(cursor.firstVisible)
+            lastIndex = cursor.index
+            lastId = playingId
+        }
     }
     return scroll
 }
 
 // Modal sheets live in their own window. Blur the underlying content, not the text on top.
 internal val LocalSheetFrost = staticCompositionLocalOf { mutableIntStateOf(0) }
+internal val LocalSheetBackAmount = staticCompositionLocalOf<MutableFloatState?> { null }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable internal fun QueueSheet(close:()->Unit,frost:Boolean=false,
@@ -182,7 +198,7 @@ internal val LocalSheetFrost = staticCompositionLocalOf { mutableIntStateOf(0) }
     val state=rememberModalBottomSheetState(skipPartiallyExpanded=true)
     val scope=rememberCoroutineScope()
     var closing by remember { mutableStateOf(false) }
-    BaseSheet({if(!closing)close()},queue=true,frost=frost,sheet=state) {
+    BaseSheet({if(!closing)close()},queue=true,frost=frost,sheet=state,allowDismiss={ !closing }) {
         content { done ->
             if(!closing){
                 closing=true
@@ -209,33 +225,86 @@ internal val LocalQueueAmount=staticCompositionLocalOf<MutableFloatState?> { nul
                                    content: @Composable ColumnScope.() -> Unit) {
     val canDismiss by rememberUpdatedState(allowDismiss)
     BaseSheet(close,queue,frost,rememberModalBottomSheetState(skipPartiallyExpanded=true,
-        confirmValueChange = { it != SheetValue.Hidden || canDismiss() }),reading,content)
+        confirmValueChange = { it != SheetValue.Hidden || canDismiss() }),reading,allowDismiss,content)
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable private fun BaseSheet(close:()->Unit,queue:Boolean,frost:Boolean,sheet:SheetState,reading:Boolean=false,
+                                   allowDismiss: () -> Boolean = { true },
                                    content: @Composable ColumnScope.() -> Unit) {
     val colors = MaterialTheme.colorScheme
     val glass = LocalFlowGlass.current
     val depth = LocalSheetFrost.current
-    if (frost && glass) DisposableEffect(depth) {
-        depth.intValue++
-        onDispose { depth.intValue-- }
+    val predictive = LocalPredictiveBack.current
+    val back = remember(sheet) { Animatable(0f) }
+    var edge by remember(sheet) { mutableFloatStateOf(1f) }
+    var dismissed by remember(sheet) { mutableStateOf(false) }
+    val canDismiss by rememberUpdatedState(allowDismiss)
+    val dismiss: () -> Unit = {
+        if (!dismissed && canDismiss()) {
+            dismissed = true
+            close()
+        }
+    }
+    if (frost && glass) {
+        val reveal = LocalSheetBackAmount.current
+        DisposableEffect(depth, reveal) {
+            depth.intValue++
+            onDispose {
+                depth.intValue--
+                reveal?.floatValue = 0f
+            }
+        }
+        if (predictive && reveal != null) {
+            val amount = back.value
+            SideEffect { reveal.floatValue = amount }
+        }
     }
     val shape = RoundedCornerShape(topStart=28.dp, topEnd=28.dp)
     val state=sheet
-    val windowHeight=androidx.compose.ui.platform.LocalView.current.rootView.height
+    val window=androidx.compose.ui.platform.LocalView.current.rootView
+    val windowHeight=window.height
     val progress=LocalQueueAmount.current
     var height by remember { mutableIntStateOf(0) }
-    if(progress!=null && height>0) LaunchedEffect(state,height) {
-        snapshotFlow { runCatching{state.requireOffset()}.getOrDefault(windowHeight.toFloat()) }.collect { offset ->
-            progress.floatValue=((windowHeight-offset)/height).coerceIn(0f,1f)
-        }
+    if(progress!=null && height>0) LaunchedEffect(state,height,windowHeight,progress) {
+        snapshotFlow {
+            val offset = runCatching { state.requireOffset() }.getOrDefault(windowHeight.toFloat())
+            ((windowHeight-offset)/height).coerceIn(0f,1f) * (1f - back.value)
+        }.collect { progress.floatValue = it }
     }
-    ModalBottomSheet(onDismissRequest=close, sheetState=state,
-        scrimColor=Color.Black.copy(alpha=if(glass) .16f else .32f),
+    ModalBottomSheet(onDismissRequest=if (predictive) dismiss else close, sheetState=state,
+        properties=ModalBottomSheetProperties(shouldDismissOnBackPress = !predictive),
+        modifier=if (predictive) Modifier.graphicsLayer {
+            // A centered tablet sheet must also travel across the side gutter.
+            translationX = edge * back.value * (window.width + size.width) / 2f
+        } else Modifier,
+        scrimColor=Color.Black.copy(alpha=(if(glass) .16f else .32f) * (1f - back.value)),
         containerColor=Color.Transparent, contentColor=colors.onSurface, shape=shape, dragHandle=null) {
         WindowTouch {
+            // Register on the sheet's own ComponentDialog, not the underlying Activity.
+            // Material still handles vertical dragging, outside taps and IME insets.
+            if (predictive) {
+                val motion = LocalNightMotion.current
+                val allowed = canDismiss() && !dismissed
+                LaunchedEffect(allowed) {
+                    if (!allowed && !dismissed) back.snapTo(0f)
+                }
+                NightBackHandler(allowed, { fraction, direction ->
+                    if (motion.enabled && canDismiss()) {
+                        edge = direction
+                        back.snapTo(fraction)
+                    }
+                }, {
+                    back.animateTo(0f, spring(dampingRatio = 1f, stiffness = 480f))
+                }, {
+                    if (canDismiss()) back.animateTo(1f, motion.travel(NightMotion.FAST))
+                }, fallback = {
+                    if (canDismiss()) {
+                        if (back.value == 0f) edge = 1f
+                        back.animateTo(1f, motion.travel(NightMotion.FAST))
+                    }
+                }, onBack = dismiss) // Already off screen: do not run SheetState.hide() again.
+            }
             val panel = if (glass && android.os.Build.VERSION.SDK_INT >= 31)
                 (if (reading) Modifier.background(colors.surface.copy(alpha = .94f), shape) else Modifier)
                     .glassPanel(shape, colors.surface)

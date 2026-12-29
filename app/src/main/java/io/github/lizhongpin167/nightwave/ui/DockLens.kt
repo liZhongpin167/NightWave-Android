@@ -30,6 +30,36 @@ internal fun dockPosition(x: Float, width: Float, inset: Float, slots: Int, rtl:
 internal fun dockCommit(position: Float?, selected: Int, slots: Int): Int? =
     position?.takeIf { it.isFinite() }?.roundToInt()?.takeIf { it in 0 until slots && it != selected }
 
+// The bar, the sampled page and the mini timeline have different insets. Share a
+// physical point, not a tab index. Read the field in draw/layer blocks only.
+@Stable
+internal class DockPressure {
+    var centerInWindow by mutableStateOf(Offset.Zero)
+        private set
+    private var span by mutableFloatStateOf(0f)
+    private var progress by mutableStateOf<State<Float>?>(null)
+    private val depth get() = progress?.value?.coerceIn(0f, 1f) ?: 0f
+    val strength get() = if (span > 0f) motionBand(depth, 0f, .84f) else 0f
+    val radiusPx get() = if (depth > 0f) span * (.34f + .66f * depth) else 0f
+
+    fun follow(animation: State<Float>?) {
+        progress = animation
+        if (animation == null) {
+            span = 0f
+            centerInWindow = Offset.Zero
+        }
+    }
+
+    fun track(origin: Offset, point: Offset, width: Float, height: Float, density: Float) {
+        val edge = Offset(point.x.coerceIn(0f, width), point.y.coerceIn(0f, height))
+        centerInWindow = origin + edge + elasticPull(point - edge, 12f * density)
+        span = (width * .45f).coerceIn(128f * density, 188f * density)
+    }
+}
+
+internal val NoDockPressure = DockPressure()
+internal val LocalDockPressure = staticCompositionLocalOf { NoDockPressure }
+
 @Composable
 internal fun Modifier.dockLens(shape: Shape, amount: Float, lift: Float, focusX: Float = .5f): Modifier {
     val colors = MaterialTheme.colorScheme
@@ -37,8 +67,8 @@ internal fun Modifier.dockLens(shape: Shape, amount: Float, lift: Float, focusX:
     val strength = amount.coerceIn(0f, 1f)
     if (strength <= 0f || LocalMiuix.current) return clip(shape).background(tint.copy(alpha = .13f))
     val press = lift.coerceIn(0f, 1f)
-    val white = Color.White
     val light = colors.surface.luminance() > .55f
+    val white = if (light) colors.surfaceBright else Color.White
     val reflection = if (light) colors.onSurface.copy(alpha = .45f) else white
     val base = if (light) .065f + .025f * press else .13f + (.045f - .045f * press) * strength
     return clip(shape).background(tint.copy(alpha = base))
@@ -122,11 +152,12 @@ internal fun inkPressure(held: Float, phase: Float): Float {
 
 // Apply to the single tab strip, not to the screen or the gesture layer.
 @Composable internal fun Modifier.warpTabs(
-    position: Float, slots: Int, pressure: Float, rtl: Boolean, vertical: Boolean = false, focus: Float = .5f
+    position: Float, slots: Int, pressure: Float, rtl: Boolean, vertical: Boolean = false, focus: Float = .5f,
+    field: DockPressure = NoDockPressure
 ): Modifier {
     if (slots <= 0 || !LocalNightMotion.current.decorative ||
         LocalMiuix.current || Build.VERSION.SDK_INT < 33 || !LocalView.current.isHardwareAccelerated) return this
-    return warpInk33(position, slots, pressure.coerceAtMost(1f), rtl, vertical, focus.coerceIn(.1f, .9f))
+    return warpInk33(position, slots, pressure.coerceAtMost(1f), rtl, vertical, focus.coerceIn(.1f, .9f), field)
 }
 
 internal fun tabCenter(position: Float, slots: Int, rtl: Boolean): Float {
@@ -136,7 +167,7 @@ internal fun tabCenter(position: Float, slots: Int, rtl: Boolean): Float {
 
 @androidx.annotation.RequiresApi(33)
 @Composable private fun Modifier.warpInk33(
-    position: Float, slots: Int, pressure: Float, rtl: Boolean, vertical: Boolean, focus: Float
+    position: Float, slots: Int, pressure: Float, rtl: Boolean, vertical: Boolean, focus: Float, field: DockPressure
 ): Modifier {
     // Compile once on first contact; never keep a render layer on idle frames.
     val shader = remember { lazy { runCatching { android.graphics.RuntimeShader(INK_SHADER) }.getOrNull() } }
@@ -148,9 +179,12 @@ internal fun tabCenter(position: Float, slots: Int, rtl: Boolean): Float {
             lens.setFloatUniform("focus", focus - .5f)
             lens.setFloatUniform("centerPx", size.width * (if (vertical) .5f else axis),
                 size.height * (if (vertical) axis else .5f))
-            lens.setFloatUniform("radiusPx", size.width * (if (vertical) .51f else .595f / slots),
+            // Keep the ink beneath the expanding bottom lens, without widening the rail.
+            val halfSpan = .595f + .07f * pressure
+            lens.setFloatUniform("radiusPx", size.width * (if (vertical) .51f else halfSpan / slots),
                 size.height * (if (vertical) .595f / slots else .60f))
             lens.setFloatUniform("pressure", pressure)
+            lens.setFloatUniform("spread", field.radiusPx)
             android.graphics.RenderEffect.createRuntimeShaderEffect(lens, "ink").asComposeRenderEffect()
         }
     }
@@ -162,6 +196,7 @@ uniform float focus;
 uniform float2 centerPx;
 uniform float2 radiusPx;
 uniform float pressure;
+uniform float spread;
 half4 main(float2 p) {
     float2 v = p - centerPx;
     float r = min(radiusPx.x, radiusPx.y);
@@ -173,7 +208,8 @@ half4 main(float2 p) {
     float2 local = v - float2(focus * radiusPx.x * 1.6, 0.0);
     float bend = 1.0 - smoothstep(0.0, 1.35, length(local) / r);
     float2 delta = v * float2(0.070, 0.09) + local * (0.24 * bend);
-    return ink.eval(p - delta * (pressure * mask));
+    float swell = 1.0 - smoothstep(0.0, max(1.0, spread), length(local));
+    return ink.eval(p - pressure * (delta * mask + local * (0.06 * swell)));
 }
 """
 

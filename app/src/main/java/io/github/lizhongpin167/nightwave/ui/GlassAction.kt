@@ -29,13 +29,13 @@ internal fun Modifier.actionGlass(
     val accent = colors.primary
     return drawWithCache {
         val contour = shape.createOutline(size, layoutDirection, this)
-        val white = Color.White
+        val white = if (light) colors.surfaceBright else Color.White
         val dark = if (light) Color(0xff213c65) else Color(0xff060d23)
         val body = Brush.verticalGradient(
-            0f to white.copy(alpha = if (light) .35f else .15f),
+            0f to white.copy(alpha = if (light) .24f else .15f),
             .36f to white.copy(alpha = .034f),
             .72f to accent.copy(alpha = if (light) .006f else .063f),
-            1f to if (light) white.copy(alpha = .26f) else dark.copy(alpha = .125f)
+            1f to if (light) white.copy(alpha = .18f) else dark.copy(alpha = .125f)
         )
         val rim = Brush.linearGradient(
             0f to white.copy(alpha = .76f),

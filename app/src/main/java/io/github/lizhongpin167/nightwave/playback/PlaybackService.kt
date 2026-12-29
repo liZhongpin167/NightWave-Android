@@ -10,6 +10,7 @@ import android.os.Looper
 import androidx.media3.common.*
 import androidx.media3.datasource.DataSourceBitmapLoader
 import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.exoplayer.ExoPlaybackException
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.*
@@ -32,11 +33,16 @@ internal fun List<RadioCandidate>.nextRadio(history: Set<String>, current: Strin
 }
 
 private const val ROAM = "nightwave.roam"
+private const val LIBRARY_SOURCE = "nightwave.source"
 private val MediaItem?.roam get() = this?.mediaMetadata?.extras?.getString(ROAM)
+internal val MediaItem?.librarySource get() = this?.mediaMetadata?.extras?.getString(LIBRARY_SOURCE)
 fun Track.mediaItem(fromAlbum: Boolean = false, radio: Boolean = false): MediaItem = MediaItem.Builder().setMediaId(id).setUri("nightwave://track/$id")
     .setMediaMetadata(MediaMetadata.Builder().setTitle(title).setArtist(artist).setAlbumTitle(album)
         .apply {
-            if (fromAlbum || radio) setExtras(Bundle().apply { putString(ROAM, if (fromAlbum) "album" else "radio") })
+            setExtras(Bundle().apply {
+                putString(LIBRARY_SOURCE, sourceId)
+                if (fromAlbum || radio) putString(ROAM, if (fromAlbum) "album" else "radio")
+            })
             if (cover.isNotBlank()) {
                 // Cached covers are raw paths; a literal # or ? is part of the filename.
                 setArtworkUri(if (cover.startsWith('/')) Uri.fromFile(File(cover)) else cover.toUri())
@@ -84,6 +90,7 @@ private class ManualNextPlayer(engine: Player) : ForwardingSimpleBasePlayer(engi
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 class PlaybackService : MediaSessionService() {
     private lateinit var player: ExoPlayer
+    private var unbindPlayback: (() -> Unit)? = null
     private var session: MediaSession? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val handler = Handler(Looper.getMainLooper())
@@ -92,6 +99,23 @@ class PlaybackService : MediaSessionService() {
     private var normalVolume = 1f
     private var restoringQueue = false
     private val app get() = application as NightWaveApp
+    private val listeningOwner = Any()
+
+    // The active renderer owns time even when its UI isn't mounted. Overlapping
+    // standby/outgoing renderers in a crossfade must never count a second twice.
+    private fun syncListening() {
+        val item = player.currentMediaItem
+        val log = TodayListening.get(this)
+        if (item == null) lastId = ""
+        if (item == null || !player.isPlaying) {
+            log.stop(listeningOwner)
+            return
+        }
+        recordPlayingItem(item.mediaId)
+        val metadata = item.mediaMetadata
+        log.update(listeningOwner, metadata.extras?.getString(LIBRARY_SOURCE) ?: "local",
+            item.mediaId, metadata.title?.toString().orEmpty(), metadata.artist?.toString().orEmpty(), true)
+    }
     private val pulse = object : Runnable {
         override fun run() {
             if(sleepEnd > 0) {
@@ -111,6 +135,11 @@ class PlaybackService : MediaSessionService() {
             })
         setShowNotificationForIdlePlayer(SHOW_NOTIFICATION_FOR_IDLE_PLAYER_NEVER)
         player = engine(true)
+        // The active engine may change during a crossfade. Pause it in place;
+        // stopping/releasing a controller here would lose the current position.
+        unbindPlayback = app.playbackHandoff.bindLibrary {
+            if (player.playWhenReady) player.pause()
+        }
         val covers = DataSourceBitmapLoader(DataSourceBitmapLoader.DEFAULT_EXECUTOR_SERVICE.get(),
             DefaultDataSource.Factory(this), null, 512)
         session = MediaSession.Builder(this, ManualNextPlayer(player))
@@ -162,7 +191,7 @@ class PlaybackService : MediaSessionService() {
                 val roam = prefs.getBoolean(ROAM, false)
                 player.setMediaItems(tracks.map { it.mediaItem(it.id in albumIds, roam) }, startIndex, 0L)
                 restoringQueue = false
-                saveQueue()
+                saveQueue(playlistChanged = true)
             }
         }
         handler.post(pulse)
@@ -248,48 +277,123 @@ class PlaybackService : MediaSessionService() {
     }
     private var refill: Job? = null
     private val unreachable = mutableSetOf<String>()
+    private val failedTracks = mutableSetOf<String>()
+    private var recovery: Job? = null
+    private var advancing = false
+
+    private fun resetFailures() {
+        recovery?.cancel()
+        recovery = null
+        failedTracks.clear()
+    }
+
+    private suspend fun libraryAlternative(current: MediaItem): MediaItem? {
+        if (current.librarySource?.startsWith("js:") != true) return null
+        val dao = app.repository.dao
+        val track = dao.track(current.mediaId) ?: return null
+        val versions = dao.libraryVersions(track.title, track.artist)
+        val id = track.libraryAlternative(versions, failedTracks) ?: return null
+        return dao.track(id)?.mediaItem(fromAlbum = current.roam == "album", radio = current.roam == "radio")
+    }
+
+    private fun recover(error: PlaybackException) {
+        val engine = player
+        if (!engine.playWhenReady) return
+        val current = engine.currentMediaItem
+        val at = engine.currentMediaItemIndex
+        val revision = app.playbackHandoff.spotifyRevision
+        refill?.cancel()
+        recovery?.cancel()
+        // Wait for Media3 to finish delivering the error and enter IDLE. Never call play():
+        // prepare retains the existing play request, not a new request after a pause/handoff.
+        recovery = scope.launch(Dispatchers.Main) {
+            fun stillCurrent() = isActive && player === engine && engine.playWhenReady &&
+                engine.playbackState == Player.STATE_IDLE && engine.playerError === error &&
+                engine.currentMediaItemIndex == at && engine.currentMediaItem == current &&
+                app.playbackHandoff.spotifyRevision == revision
+            if (!stillCurrent()) return@launch
+            val sourceError = (error as? ExoPlaybackException)?.type == ExoPlaybackException.TYPE_SOURCE
+            if (current == null || engine.isPlayingAd || !trackFailure(error.errorCode, sourceError)) {
+                engine.pause()
+                return@launch
+            }
+            failedTracks.add(current.mediaId)
+            var replacement: MediaItem? = null
+            var radio: MediaItem? = null
+            try {
+                replacement = libraryAlternative(current)
+                if (!stillCurrent()) return@launch
+                if (replacement == null && current.roam == "radio" &&
+                    engine.repeatMode == Player.REPEAT_MODE_OFF && !engine.hasNextMediaItem()) {
+                    radio = radioItem(current, error)?.first
+                }
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                // A failed local lookup must not block an already queued successor.
+            }
+            if (!stillCurrent()) return@launch
+            val next = nextAfterFailure(at, engine.mediaItemCount, engine.repeatMode, engine.shuffleModeEnabled,
+                failedTracks, engine.currentTimeline::getNextWindowIndex) { engine.getMediaItemAt(it).mediaId }
+            // Our own seek / replacement dispatches transition callbacks synchronously.
+            advancing = true
+            try {
+                when {
+                    replacement != null -> engine.replaceMediaItem(at, replacement)
+                    next != null -> engine.seekToDefaultPosition(next)
+                    radio != null && engine.repeatMode == Player.REPEAT_MODE_OFF -> engine.setMediaItem(radio)
+                    else -> { engine.pause(); return@launch }
+                }
+                engine.prepare()
+            } finally {
+                advancing = false
+            }
+        }
+    }
+
+    private suspend fun radioItem(current: MediaItem, error: PlaybackException? = null): Pair<MediaItem, Boolean>? {
+        val history = (0 until player.mediaItemCount).mapTo(hashSetOf()) { player.getMediaItemAt(it).mediaId }
+        val dao = app.repository.dao
+        val plugins = app.cloud.plugins.value.filter { it.enabled }.map { it.id }
+        val candidates = dao.radioCandidates(plugins)
+        if (error != null && generateSequence<Throwable>(error) { it.cause }.any { it is java.net.ConnectException ||
+                it is java.net.SocketTimeoutException || it is java.net.UnknownHostException }) {
+            candidates.find { it.id == current.mediaId && !it.offline }?.let { unreachable.add(it.sourceId) }
+        }
+        val blocked = unreachable.toSet()
+        val failed = failedTracks.toSet()
+        val (id, restart) = withContext(Dispatchers.Default) {
+            candidates.filter { it.id !in failed && (it.offline || it.sourceId !in blocked) }
+                .nextRadio(history, current.mediaId, current.roam == "album")
+        } ?: return null
+        val next = dao.track(id)?.mediaItem(radio = true) ?: return null
+        return next to restart
+    }
 
     // Stay in the service so screen-off playback, the lock screen and crossfade
     // all see the same queue. Never infer an album from a one-song playlist.
     private fun extendAlbum() {
         refill?.cancel()
         val current = player.currentMediaItem ?: return
-        if (current.roam == null) return
-        val retry = current.roam == "radio" && player.playerError?.let { error ->
-            generateSequence<Throwable>(error) { it.cause }.any { it is java.net.ConnectException ||
-                it is java.net.SocketTimeoutException || it is java.net.UnknownHostException }
-        } == true
+        if (current.roam == null || player.playerError != null) return // recovery owns failures
         if (current.roam == "album" && (player.repeatMode != Player.REPEAT_MODE_OFF || player.shuffleModeEnabled)) {
             val tail = (0 until player.mediaItemCount).firstOrNull { player.getMediaItemAt(it).roam == "radio" }
             if (tail != null) player.removeMediaItems(tail, player.mediaItemCount)
         }
-        if (!player.playWhenReady || (!retry && player.playbackState == Player.STATE_IDLE) ||
+        if (!player.playWhenReady || player.playbackState == Player.STATE_IDLE ||
             player.repeatMode != Player.REPEAT_MODE_OFF || player.hasNextMediaItem()) return
         // Media3 may insert shuffled additions *before* the current song.
         // In shuffle mode wait for the real end, then start a fresh shuffled list.
         val shuffle = player.shuffleModeEnabled
-        if (shuffle && !retry && player.playbackState != Player.STATE_ENDED) return
-        val history = (0 until player.mediaItemCount).mapTo(hashSetOf()) { player.getMediaItemAt(it).mediaId }
+        if (shuffle && player.playbackState != Player.STATE_ENDED) return
         refill = scope.launch {
-            val dao = app.repository.dao
-            val plugins = app.cloud.plugins.value.filter { it.enabled }.map { it.id }
-            val candidates = dao.radioCandidates(plugins)
-            if (retry) {
-                val failed = candidates.find { it.id == current.mediaId && !it.offline } ?: return@launch
-                unreachable.add(failed.sourceId)
-            }
-            val blocked = unreachable.toSet()
-            val (id, restart) = withContext(Dispatchers.Default) {
-                candidates.filter { it.offline || it.sourceId !in blocked }
-                    .nextRadio(history, current.mediaId, current.roam == "album")
-            } ?: return@launch
-            val next = dao.track(id)?.mediaItem(radio = true) ?: return@launch
-            if (!player.playWhenReady || player.currentMediaItem != current) return@launch
+            val (next, restart) = radioItem(current) ?: return@launch
+            if (!player.playWhenReady || player.playerError != null || player.currentMediaItem != current) return@launch
             // Keep the current decoder running, even across the round boundary.
             val ended = player.playbackState == Player.STATE_ENDED
             if (restart && player.currentMediaItemIndex > 0 && !shuffle)
                 player.removeMediaItems(0, player.currentMediaItemIndex)
-            if (shuffle || retry) {
+            if (shuffle) {
                 player.setMediaItem(next)
                 player.prepare()
             } else {
@@ -300,69 +404,105 @@ class PlaybackService : MediaSessionService() {
     }
 
     private val observer = object : Player.Listener {
+            override fun onPlayerError(error: PlaybackException) = recover(error)
             override fun onEvents(player: Player, events: Player.Events) {
                 if (events.containsAny(Player.EVENT_MEDIA_ITEM_TRANSITION, Player.EVENT_TIMELINE_CHANGED,
                     Player.EVENT_REPEAT_MODE_CHANGED, Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED,
                     Player.EVENT_PLAY_WHEN_READY_CHANGED, Player.EVENT_PLAYBACK_STATE_CHANGED)) extendAlbum()
             }
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                if (!playWhenReady) {
+                    resetFailures()
+                    app.playbackHandoff.cancelLibrary()
+                } else if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST ||
+                    reason == Player.PLAY_WHEN_READY_CHANGE_REASON_REMOTE) app.playbackHandoff.requestLibrary()
+            }
             override fun onIsPlayingChanged(isPlaying:Boolean) {
-                if (!isPlaying) cancelMix()
+                if (isPlaying) app.playbackHandoff.libraryStarted() else cancelMix()
+                syncListening()
             }
             override fun onPositionDiscontinuity(oldPosition:Player.PositionInfo,newPosition:Player.PositionInfo,reason:Int) {
-                if(reason == Player.DISCONTINUITY_REASON_SEEK) cancelMix()
+                if (reason == Player.DISCONTINUITY_REASON_SEEK) {
+                    cancelMix()
+                    if (!advancing) {
+                        resetFailures()
+                        // A manual skip can win the race with a pending library lookup.
+                        if (player.playWhenReady && player.playerError != null) player.prepare()
+                    }
+                }
             }
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                // A natural transition or user selection ends the failure run; READY alone
+                // doesn't, since a corrupt stream may fail as soon as decoding starts.
+                if (!advancing) resetFailures()
+                syncListening()
                 cancelMix(); saveQueue()
                 if (mediaItem.roam != "radio") unreachable.clear()
-                val id = mediaItem?.mediaId.orEmpty()
-                val previousId = lastId
-                lastId = id
-                if (id.isEmpty() || id == previousId || restoringQueue) return
-                scope.launch {
-                    val track = withContext(Dispatchers.IO) { app.repository.dao.track(id) } ?: return@launch
-                    withContext(Dispatchers.IO) { app.repository.recordRecent(track)
-                        if (track.sourceId.startsWith("qqmusic:")) return@withContext
-                        if (track.sourceId.startsWith("js:")) {
-                            val plugin = app.cloud.enabled(track.sourceId)
-                            if (plugin != null && track.lyrics.isBlank()) runCatching {
-                                val lyrics = app.cloud.provider(plugin).lyrics(track)
-                                if (lyrics.isNotBlank()) app.repository.dao.cloudLyrics(id,lyrics)
-                            }
-                        } else {
-                            val source = app.repository.dao.source(track.sourceId)
-                            if (source?.kind == "FNMUSIC" && track.lyrics.isBlank()) {
-                                val lyrics = try { app.remote.fnMusic.lyrics(source, track.remoteId) }
-                                    catch (_: java.io.IOException) { "" }
-                                if (lyrics.isNotBlank()) app.repository.dao.cloudLyrics(id, lyrics)
-                            }
-                            app.repository.enrich(id)
-                        } }
-                }
             }
             override fun onTimelineChanged(timeline: Timeline, reason: Int) {
                 // Appending the next radio song must not chop off an active fade.
                 if (outgoing == null) cancelMix()
-                saveQueue()
+                if (reason == Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED) saveQueue(playlistChanged = true)
             }
             override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) { cancelMix(); saveQueue() }
             override fun onRepeatModeChanged(repeatMode: Int) { cancelMix(); saveQueue() }
         }
-    private fun saveQueue() {
-        if (restoringQueue) return
-        val ids = JSONArray()
-        val album = mutableSetOf<String>()
-        for (i in 0 until player.mediaItemCount) {
-            val item = player.getMediaItemAt(i)
-            ids.put(item.mediaId)
-            if (item.roam == "album") album.add(item.mediaId)
+
+    // A selected or restored item may never play. Keep unreadable entries out of both
+    // local recents and the pending sync to a NightWave server.
+    private fun recordPlayingItem(id: String) {
+        if (restoringQueue || id.isEmpty() || id == lastId) return
+        lastId = id
+        scope.launch {
+            val track = withContext(Dispatchers.IO) { app.repository.dao.track(id) } ?: return@launch
+            withContext(Dispatchers.IO) { app.repository.recordRecent(track)
+                if (track.sourceId.startsWith("qqmusic:")) return@withContext
+                if (track.sourceId.startsWith("js:")) {
+                    val plugin = app.cloud.enabled(track.sourceId)
+                    if (plugin != null && track.lyrics.isBlank()) runCatching {
+                        val lyrics = app.cloud.provider(plugin).lyrics(track)
+                        if (lyrics.isNotBlank()) app.repository.dao.cloudLyrics(id,lyrics)
+                    }
+                } else {
+                    val source = app.repository.dao.source(track.sourceId)
+                    if (source?.kind == "FNMUSIC" && track.lyrics.isBlank()) {
+                        val lyrics = try { app.remote.fnMusic.lyrics(source, track.remoteId) }
+                            catch (_: java.io.IOException) { "" }
+                        if (lyrics.isNotBlank()) app.repository.dao.cloudLyrics(id, lyrics)
+                    }
+                    app.repository.enrich(id)
+                } }
         }
-        getSharedPreferences("queue", MODE_PRIVATE).edit { putString("ids", ids.toString())
-            .putBoolean(ROAM, player.currentMediaItem.roam != null).putStringSet("album", album)
-            .putInt("index", player.currentMediaItemIndex)
-            .putString("currentId", player.currentMediaItem?.mediaId).remove("position")
-            .putInt("repeat", player.repeatMode).putBoolean("shuffle", player.shuffleModeEnabled) }
+    }
+
+    private fun saveQueue(playlistChanged: Boolean = false) {
+        if (restoringQueue) return
+        // A seek (including automatic recovery) changes the cursor, not the whole queue.
+        getSharedPreferences("queue", MODE_PRIVATE).edit {
+            if (playlistChanged) {
+                val ids = JSONArray()
+                val album = mutableSetOf<String>()
+                for (i in 0 until player.mediaItemCount) {
+                    val item = player.getMediaItemAt(i)
+                    ids.put(item.mediaId)
+                    if (item.roam == "album") album.add(item.mediaId)
+                }
+                putString("ids", ids.toString())
+                putStringSet("album", album)
+            }
+            putBoolean(ROAM, player.currentMediaItem.roam != null)
+            putInt("index", player.currentMediaItemIndex)
+            putString("currentId", player.currentMediaItem?.mediaId)
+            remove("position")
+            putInt("repeat", player.repeatMode)
+            putBoolean("shuffle", player.shuffleModeEnabled)
+        }
     }
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo) = session
     override fun onTaskRemoved(rootIntent: Intent?) { if(!player.playWhenReady) stopSelf() }
-    override fun onDestroy() { handler.removeCallbacks(pulse); cancelMix(); session?.release(); player.release(); scope.cancel(); super.onDestroy() }
+    override fun onDestroy() {
+        unbindPlayback?.invoke()
+        TodayListening.get(this).stop(listeningOwner)
+        handler.removeCallbacks(pulse); cancelMix(); session?.release(); player.release(); scope.cancel(); super.onDestroy()
+    }
 }

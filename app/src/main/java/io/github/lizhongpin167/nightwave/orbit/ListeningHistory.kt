@@ -10,6 +10,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.google.gson.JsonObject
 import io.github.lizhongpin167.nightwave.ui.*
+import io.github.lizhongpin167.nightwave.ui.Text
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 import java.time.*

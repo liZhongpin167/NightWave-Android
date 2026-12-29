@@ -76,10 +76,14 @@ internal fun previewColors(appearance: Appearance, accent: Color?): ColorScheme 
     )
     MaterialTheme(colorScheme = colors, typography = waveTypography()) {
         CompositionLocalProvider(
+            LocalDisplayFonts provides rememberDisplayFonts(appearance.fonts),
             LocalSheetFrost provides remember { mutableIntStateOf(0) },
+            LocalSheetBackAmount provides remember { mutableFloatStateOf(0f) },
             LocalTouchEnabled provides appearance.touchFeedback,
             LocalMiuix provides (appearance.uiStyle == "miuix"),
             LocalTablet provides tablet,
+            LocalCoverScope provides rememberCoroutineScope(),
+            LocalCoverHandoff provides remember { CoverHandoff<Bitmap>() },
             LocalArtworkPreview provides remember(art, seed) { art to seed },
             LocalFlowGlass provides flow,
             LocalDockLight provides rememberDockLight(art, tones, appearance.dockIntensity(), timing),
@@ -108,6 +112,23 @@ internal class DockMasks {
 }
 internal val LocalDockMasks = compositionLocalOf<DockMasks?> { null }
 
+// The album wash and tint sit above the actual page. Let the same slider lift
+// both veils at low radii; keep the original material from 12 dp upwards.
+@JvmInline internal value class DockClarity(private val amount: Float) {
+    fun surfaceAlpha(normal: Float) = normal + (.32f - normal) * amount
+    val artScale get() = 1f - .85f * amount
+    val washScale get() = 1f - .8f * amount
+}
+internal fun dockClarity(blurDp: Float) = DockClarity(1f - motionBand(blurDp, 1f, 12f))
+internal val LocalDockClarity = compositionLocalOf { DockClarity(0f) }
+
+internal fun dockSampleScale(blurDp: Float, light: Boolean) = when {
+    blurDp == 0f -> 1f
+    blurDp <= 2f -> if (light) .5f else 1f
+    light || blurDp >= 16f -> .25f
+    else -> .5f
+}
+
 @Composable internal fun Modifier.dockMask(shape: Shape): Modifier {
     val masks = LocalDockMasks.current ?: return this
     val token = remember { Any() }
@@ -126,6 +147,7 @@ internal val LocalDockMasks = compositionLocalOf<DockMasks?> { null }
     val page = rememberGraphicsLayer()
     val strip = rememberGraphicsLayer()
     val motion = LocalNightMotion.current
+    val field = LocalDockPressure.current
     val light = motion.light
     val optics = if (Build.VERSION.SDK_INT >= 33 && motion.decorative)
         remember { runCatching { DockOptics() }.getOrNull() } else null
@@ -133,11 +155,9 @@ internal val LocalDockMasks = compositionLocalOf<DockMasks?> { null }
     return onGloballyPositioned { origin = it.positionInWindow() }.drawWithCache {
         val strength = (masks.previewDp ?: blurDp).coerceIn(0f, 32f)
         if (strength == 0f && !motion.decorative) return@drawWithCache onDrawWithContent { drawContent() }
-        val sample = when {
-            strength == 0f -> 1f
-            light || strength >= 16f -> .25f
-            else -> .5f
-        }
+        // Subsampling would soften the image before even a 1 dp blur is applied.
+        // Only the strip between the first pane and the bottom is filtered.
+        val sample = dockSampleScale(strength, light)
         val contours = mutableListOf<Pair<Rect, Path>>()
         val mask = Path()
         var first = size.height
@@ -166,9 +186,19 @@ internal val LocalDockMasks = compositionLocalOf<DockMasks?> { null }
             }
             runCatching { optics.effect(panes, radius) }.getOrNull()
         } else null
+        // Keep contours, blur and the idle effect out of the gesture's draw loop.
+        val moving = if (Build.VERSION.SDK_INT >= 33 && optics != null && effect != null &&
+            field !== NoDockPressure) derivedStateOf {
+            val force = field.strength
+            if (force <= .001f) effect else {
+                val center = (field.centerInWindow - origin - Offset(0f, top)) * sample
+                runCatching { optics.pressed(center, field.radiusPx * sample, force) }.getOrDefault(effect)
+            }
+        } else null
         strip.renderEffect = effect ?: if (radius > 0f) BlurEffect(radius, radius, TileMode.Clamp) else null
         strip.clip = true
         onDrawWithContent {
+            if (moving != null) strip.renderEffect = moving.value
             page.record { this@onDrawWithContent.drawContent() }
             strip.record(stripSize) {
                 scale(sample, sample, Offset.Zero) {
@@ -182,8 +212,13 @@ internal val LocalDockMasks = compositionLocalOf<DockMasks?> { null }
             }
             if (effect == null && motion.decorative) {
                 // API 31/32: magnify the captured page inside each contour, not the controls.
+                val point = field.centerInWindow - origin
                 for ((rect, path) in contours) clipPath(path) {
-                    scale(1.045f, 1.11f, rect.center) { drawStrip() }
+                    val reach = field.radiusPx
+                    val force = if (reach > 0f) field.strength *
+                        (1f - motionBand(kotlin.math.abs(point.y - rect.center.y), 0f, reach)) else 0f
+                    val pivot = rect.center + (point - rect.center) * (.46f * force)
+                    scale(1.045f + .025f * force, 1.11f + .06f * force, pivot) { drawStrip() }
                 }
             } else clipPath(mask) { drawStrip() }
         }
@@ -234,36 +269,71 @@ internal val LocalDockSample = compositionLocalOf<DockSample?> { null }
     val tablet = LocalTablet.current
     val base = if (!appearance.floatingNavigation && glass.value == 0f)
         Modifier.background(MaterialTheme.colorScheme.surface) else Modifier
-    Box(Modifier.fillMaxWidth().then(base), contentAlignment = Alignment.BottomCenter) {
-        Column(if (tablet) Modifier.widthIn(max = 560.dp).fillMaxWidth() else Modifier.fillMaxWidth()) {
-            if (current != null) {
-                MiniPlayer(current, playing, model, appearance, glass, links, expand)
-                Box(Modifier.fillMaxWidth().height(10.dp - 6.dp * floating.value),
-                    contentAlignment = Alignment.Center) {
-                    if (!appearance.floatingNavigation && glass.value == 0f) {
-                        HorizontalDivider(Modifier.padding(horizontal = 18.dp),
-                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = .10f))
+    val masks = LocalDockMasks.current
+    val clarity = if (masks != null && appearance.floatingNavigation && appearance.liquidNavigation && !LocalMiuix.current)
+        dockClarity(masks.previewDp ?: appearance.navigationBlur) else DockClarity(0f)
+    // Reduce the duplicate artwork for the moving lens as well as both panes.
+    val sample = LocalDockSample.current
+    val art = if (sample == null || clarity.artScale == 1f) sample else sample.copy(opacity = sample.opacity * clarity.artScale)
+    CompositionLocalProvider(LocalDockClarity provides clarity, LocalDockSample provides art) {
+        Box(Modifier.fillMaxWidth().then(base), contentAlignment = Alignment.BottomCenter) {
+            Column(if (tablet) Modifier.widthIn(max = 560.dp).fillMaxWidth() else Modifier.fillMaxWidth()) {
+                if (current != null) {
+                    MiniPlayer(current, playing, model, appearance, glass, links, expand)
+                    Box(Modifier.fillMaxWidth().height(10.dp - 6.dp * floating.value),
+                        contentAlignment = Alignment.Center) {
+                        if (!appearance.floatingNavigation && glass.value == 0f) {
+                            HorizontalDivider(Modifier.padding(horizontal = 18.dp),
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = .10f))
+                        }
                     }
                 }
+                NightNavigation(selected, preview, select, appearance, floating, glass, links.navigation)
             }
-            NightNavigation(selected, preview, select, appearance, floating, glass, links.navigation)
         }
     }
 }
 
+internal val ubuntu by lazy {
+    FontFamily(Font(R.font.ubuntu_regular), Font(R.font.ubuntu_medium, FontWeight.Medium), Font(R.font.ubuntu_bold, FontWeight.Bold))
+}
+
 @Composable private fun waveTypography(): Typography = remember {
-    val ubuntu = FontFamily(Font(R.font.ubuntu_regular), Font(R.font.ubuntu_medium, FontWeight.Medium), Font(R.font.ubuntu_bold, FontWeight.Bold))
     val b = Typography()
     Typography(titleLarge=b.titleLarge.copy(fontFamily=ubuntu),titleMedium=b.titleMedium.copy(fontFamily=ubuntu),titleSmall=b.titleSmall.copy(fontFamily=ubuntu),bodyLarge=b.bodyLarge.copy(fontFamily=ubuntu),bodyMedium=b.bodyMedium.copy(fontFamily=ubuntu),bodySmall=b.bodySmall.copy(fontFamily=ubuntu),labelLarge=b.labelLarge.copy(fontFamily=ubuntu),labelMedium=b.labelMedium.copy(fontFamily=ubuntu),labelSmall=b.labelSmall.copy(fontFamily=ubuntu))
+}
+
+// Keep the white point below the glass highlights. Material dialogs and sheets use
+// container roles instead of surface, so they share the same cool neutral ramp.
+private fun mistColors(miuix: Boolean): ColorScheme {
+    val ink = Color(0xff192434)
+    val muted = Color(0xff48576a)
+    val accent = if (miuix) Color(0xff245fba) else ink
+    val paper = if (miuix) Color(0xfff4f7fa) else Color(0xfff0f5fa)
+    val background = if (miuix) Color(0xffe7ecf2) else Color(0xffe2e9f0)
+    return lightColorScheme(
+        primary = accent, onPrimary = Color.White,
+        secondary = muted, tertiary = muted,
+        primaryContainer = if (miuix) Color(0xffd5e5fb) else Color(0xffd4dee8),
+        onPrimaryContainer = ink,
+        secondaryContainer = Color(0xffdbe4ee), onSecondaryContainer = accent,
+        background = background, onBackground = ink,
+        surface = paper, onSurface = ink,
+        surfaceVariant = Color(0xffdbe4ee), onSurfaceVariant = muted,
+        surfaceBright = Color(0xfff7f9fc), surfaceDim = Color(0xffcfd9e4),
+        surfaceContainerLowest = Color(0xfff7f9fc), surfaceContainerLow = paper,
+        surfaceContainer = Color(0xffebf0f6), surfaceContainerHigh = background,
+        surfaceContainerHighest = Color(0xffdbe4ee),
+        outline = Color(0xff67778b), outlineVariant = Color(0xffb8c6d6)
+    )
 }
 
 internal fun nightColors(appearance:Appearance): ColorScheme {
     val miuix=appearance.uiStyle=="miuix"
     val light=appearance.lightBars
     val baseScheme = when {
-        miuix && light -> lightColorScheme(primary=Color(0xff3482f6),background=Color(0xfff6f6f6),surface=Color.White,onSurface=Color(0xff151515),onBackground=Color(0xff151515),secondaryContainer=Color(0xffe8e8e8),onSecondaryContainer=Color(0xff3482f6))
+        light -> mistColors(miuix)
         miuix -> darkColorScheme(primary=Color(0xff79a9ff),background=Color(0xff080808),surface=Color(0xff1b1b1b),onSurface=Color.White,onBackground=Color.White,secondaryContainer=Color(0xff303030))
-        appearance.theme=="mono_light" -> lightColorScheme(primary=Color.Black,secondary=Color(0xff555555),tertiary=Color(0xff555555),secondaryContainer=Color(0xffe7e7e7),onSecondaryContainer=Color.Black,primaryContainer=Color(0xffdddddd),onPrimaryContainer=Color.Black,background=Color(0xffeef1f0),surface=Color.White,onSurface=Color.Black,onBackground=Color.Black)
         appearance.theme=="mono_dark" -> darkColorScheme(primary=Color.White,secondary=Color(0xffcccccc),tertiary=Color(0xffcccccc),secondaryContainer=Color(0xff333333),onSecondaryContainer=Color.White,primaryContainer=Color(0xff333333),onPrimaryContainer=Color.White,background=Color(0xff080808),surface=Color(0xff171717),onSurface=Color.White,onBackground=Color.White)
         else -> darkColorScheme(primary=Color(0xffc5bdff),background=Color(0xff111522),surface=Color(0xff273044),onSurface=Color.White,onBackground=Color.White)
     }

@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="qq_panel_id">Your collection details are unavailable. Try again without signing out.</string>
+    <string name="qq_panel_network">Connection interrupted. Check your network and try again.</string>
+    <string name="qq_panel_busy">Too many requests. Try again later.</string>
+    <string name="qq_panel_account">Sign in to QQ Music again to verify your account.</string>
+    <string name="qq_panel_service">QQ Music could not return this list.</string>
+    <string name="qq_panel_format">Some entries could not be read. Try again.</string>
+    <string name="qq_panel_incomplete">The list is incomplete. Try again.</string>
+    <string name="qq_unknown_artist">Unknown artist</string>
+    <string name="qq_unknown_album">Untitled album</string>
+    <string name="qq_write_rejected">QQ Music declined this change.</string>
+    <string name="qq_write_invalid">The song or playlist details changed. Refresh and try again.</string>
+    <string name="qq_like_unverified">Unable to confirm your liked songs. Check again later.</string>
+    <string name="qq_like_read">Could not load Liked Songs. Try again.</string>
+    <string name="qq_like_unknown">Check if this song is liked</string>
+    <string name="qq_continue">Load more</string>
+</resources>

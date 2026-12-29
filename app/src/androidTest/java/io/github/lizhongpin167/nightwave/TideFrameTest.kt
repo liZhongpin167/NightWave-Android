@@ -17,6 +17,7 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.dp
 import androidx.test.platform.app.InstrumentationRegistry
+import io.github.lizhongpin167.nightwave.data.Appearance
 import io.github.lizhongpin167.nightwave.orbit.coverTravel
 import io.github.lizhongpin167.nightwave.ui.*
 import org.junit.*
@@ -84,6 +85,54 @@ class TideFrameTest {
         assertTrue("$start $small $large $end", start < small && small < large && large < end)
         assertEquals(small, count(.22f))
         assertEquals(start, count(0f))
+    }
+
+    @Test fun bottomBarLeavesNoHorizontalBackdropSeam() = backdropRoundTrip(rail = false)
+    @Test fun sideRailLeavesNoVerticalBackdropSeam() = backdropRoundTrip(rail = true)
+
+    private fun backdropRoundTrip(rail: Boolean) {
+        val expanded = mutableStateOf(false)
+        val style = Appearance(motion = true)
+        val art = mutableStateOf<Bitmap?>(null)
+        compose.setContent {
+            MaterialTheme(colorScheme = MaterialTheme.colorScheme.copy(background = Color.White)) {
+                val frame = if (rail) Modifier.size(240.dp, 156.dp) else Modifier.size(156.dp, 240.dp)
+                Box(frame.testTag("stage").background(Color.Black)) {
+                    PlayerStage(null, expanded.value, style, false, true, { expanded.value = false }, art) { full, links ->
+                        Box(Modifier.fillMaxSize()) {
+                            if (full) {
+                                // This foreground control should only become visible near the end.
+                                Box(Modifier.align(Alignment.TopEnd).size(24.dp).background(Color.Red))
+                            } else {
+                                val bar = if (rail) Modifier.align(Alignment.BottomStart).size(48.dp, 92.dp)
+                                    else Modifier.align(Alignment.BottomCenter).size(116.dp, 40.dp)
+                                Box(bar.then(links.bar))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        compose.waitForIdle()
+        fun Bitmap.blue(x: Int, y: Int) = getPixel(width * x / 100, height * y / 100) and 255
+        assertEquals(0, sample().blue(30, 75))
+        compose.mainClock.autoAdvance = false
+        for (open in listOf(true, false)) {
+            compose.runOnIdle { expanded.value = open }
+            compose.mainClock.advanceTimeBy(32L + style.playerTransitionMs / 3)
+            val mid = sample()
+            // Compare inside the growing window with the far corner. A clipped backdrop
+            // leaves the corner black. An unmasked foreground would turn it red instead.
+            val inside = mid.blue(30, 75)
+            val corner = mid.blue(95, 5)
+            assertTrue("open=$open inner=$inside corner=$corner",
+                inside in 8..247 && kotlin.math.abs(inside - corner) <= 2)
+            compose.mainClock.advanceTimeBy(style.playerTransitionMs.toLong() + 80)
+            val end = sample()
+            assertEquals(if (open) 255 else 0, end.blue(30, 75))
+            assertEquals(0, end.blue(95, 5))
+        }
+        compose.mainClock.autoAdvance = true
     }
 
     @Test fun sharedAlbumReturnsToOriginalSlot() {
@@ -162,6 +211,27 @@ class TideFrameTest {
         compose.runOnIdle { liked.value = false }
         compose.mainClock.advanceTimeBy(460)
         assertTrue(empty.sameAs(sample()))
+        compose.mainClock.autoAdvance = true
+    }
+
+    @Test fun coverSurvivesBriefLoadingButDoesNotStickAfterFailure() {
+        val id = mutableIntStateOf(0)
+        val red = BitmapPainter(Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(android.graphics.Color.RED)
+        }.asImageBitmap())
+        val pending = androidx.compose.ui.graphics.painter.ColorPainter(Color.Transparent)
+        surface {
+            TideSleeve(if (id.intValue == 0) red else pending, "cover-" + id.intValue,
+                Modifier.size(165.dp), false)
+        }
+        fun center() = sample().let { it.getPixel(it.width / 2, it.height / 2) }
+        assertEquals(android.graphics.Color.RED, center())
+        compose.mainClock.autoAdvance = false
+        compose.runOnIdle { id.intValue++ }
+        compose.mainClock.advanceTimeBy(112)
+        assertEquals(android.graphics.Color.RED, center())
+        compose.mainClock.advanceTimeBy(520)
+        assertFalse(center() == android.graphics.Color.RED)
         compose.mainClock.autoAdvance = true
     }
 

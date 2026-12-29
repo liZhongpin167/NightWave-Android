@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="qq_panel_id">没有读到收藏资料，请重试。无需退出账号。</string>
+    <string name="qq_panel_network">连接中断，请检查网络后重试。</string>
+    <string name="qq_panel_busy">请求过于频繁，请稍后重试。</string>
+    <string name="qq_panel_account">QQ 音乐需要重新验证登录。</string>
+    <string name="qq_panel_service">QQ 音乐暂时无法提供这个列表。</string>
+    <string name="qq_panel_format">部分内容无法识别，请重试。</string>
+    <string name="qq_panel_incomplete">列表未加载完，请重试。</string>
+    <string name="qq_unknown_artist">未知歌手</string>
+    <string name="qq_unknown_album">未命名专辑</string>
+    <string name="qq_write_rejected">QQ 音乐未接受这次更改。</string>
+    <string name="qq_write_invalid">歌曲或歌单信息已变化，请刷新后再试。</string>
+    <string name="qq_like_unverified">暂时无法确认收藏状态，请稍后再查看。</string>
+    <string name="qq_like_read">未能读取「我喜欢」，请重试。</string>
+    <string name="qq_like_unknown">查看收藏状态</string>
+    <string name="qq_continue">继续加载</string>
+</resources>

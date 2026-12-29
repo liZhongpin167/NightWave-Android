@@ -27,8 +27,11 @@ internal data class QqScreen(
     val justConnected: Boolean = false, val sms: SmsStatus = SmsStatus.EDIT,
     val issue: SmsIssue? = null,
     val gateway: QqGateway? = null, val writing: Boolean = false,
-    val likes: Set<String>? = null
-)
+    val likes: QqLikes? = null
+) {
+    fun likeStatus(track: Track): Boolean? =
+        likes?.status(track, shelf.lists.firstOrNull { it.dirId == 201 }?.id?.value)
+}
 
 internal class QqLibrary(application: Application) : AndroidViewModel(application) {
     private val app = application as NightWaveApp
@@ -42,13 +45,31 @@ internal class QqLibrary(application: Application) : AndroidViewModel(applicatio
     private var sync: Job? = null
     private var edit: Job? = null
     private var detail: Job? = null
+    private class LikedQuery(val gateway: QqGateway, val listId: String) {
+        val reader = QqLikedReader()
+        var job: Job? = null
+        var visible: List<Track> = emptyList()
+        var failed = false
+    }
+    private var likedQuery: LikedQuery? = null
+
+    private fun discardLikedQuery() {
+        likedQuery?.job?.cancel()
+        likedQuery = null
+    }
 
     fun enter() {
         if (started) return
         started = true
         viewModelScope.launch {
-            owner = withContext(Dispatchers.IO) { runCatching { account.restore() }.getOrNull() }
-            if (owner != null) syncLibrary() else state.value = QqScreen(QqStep.SIGNED_OUT)
+            val restored = withContext(Dispatchers.IO) {
+                runCatching { account.restore() }.getOrNull()?.let { it to account.cachedIdentity(it) }
+            }
+            if (restored != null && account.owns(restored.first)) {
+                owner = restored.first
+                state.value = QqScreen(shelf = restored.second)
+                syncLibrary()
+            } else state.value = QqScreen(QqStep.SIGNED_OUT)
         }
     }
 
@@ -245,72 +266,182 @@ internal class QqLibrary(application: Application) : AndroidViewModel(applicatio
     }
 
     fun refresh() {
+        val active = state.value.opened?.takeIf { it.dirId == 201 && state.value.loading }
+        discardLikedQuery()
         state.value = state.value.copy(likes = null)
         playlists.invalidate()
         syncLibrary()
+        if (active != null) open(active)
     }
 
-    private fun syncLibrary() {
+    fun retry(group: QqGroup?) {
+        if (state.value.syncing || state.value.writing) return
+        syncLibrary(QqReadPlan.single(group))
+    }
+
+    private fun syncLibrary(plan: QqReadPlan = QqReadPlan.all) {
         val id = owner ?: return
         sync?.cancel()
         sync = viewModelScope.launch {
             val service = state.value.gateway?.takeIf { it.owner == id } ?: account.gateway(id)
             state.value = state.value.copy(step = QqStep.LIBRARY, code = null, syncing = true,
-                syncError = false, gateway = service)
+                gateway = service)
             try {
-                val complete = service.library(state.value.shelf) { shelf ->
-                    if (owner == id) state.value = state.value.copy(shelf = shelf)
+                service.library(state.value.shelf, plan) { shelf ->
+                    if (state.value.gateway === service) {
+                        val previous = state.value.shelf
+                        state.value = state.value.copy(shelf = shelf, syncError = shelf.directoryIssue != null)
+                        if (shelf.name != previous.name || shelf.avatar != previous.avatar) {
+                            val name = shelf.name
+                            val avatar = shelf.avatar
+                            launch(Dispatchers.IO) { account.cacheIdentity(id, name, avatar) }
+                            io.github.lizhongpin167.nightwave.data.AccountPhotos.warm(app, id, avatar)
+                        }
+                    }
                 }
                 ensureActive()
-                state.value = state.value.copy(syncing = false, syncError = !complete)
+                if (state.value.gateway !== service) return@launch
+                state.value = state.value.copy(syncing = false)
+                // Only enums, counts and numeric codes. Never include requests, identifiers or exception text.
+                val shelf = state.value.shelf
+                for (group in plan.groups) shelf.issues[group]?.let {
+                    android.util.Log.w("NightWaveQQ", "Library ${group.name}: $it")
+                }
+                if (plan.directory) shelf.directoryIssue?.let {
+                    android.util.Log.w("NightWaveQQ", "Library directory: $it")
+                }
             } catch (cancel: CancellationException) { throw cancel }
-            catch (_: Exception) { if (isActive) state.value = state.value.copy(syncing = false, syncError = true) }
+            catch (e: Exception) {
+                if (!isActive || state.value.gateway !== service) return@launch
+                val issue = e.qqIssue()
+                var shelf = state.value.shelf
+                for (group in plan.groups) shelf = shelf.withPanel(group, QqResult(), issue)
+                if (plan.directory) shelf = shelf.copy(directoryIssue = issue)
+                state.value = state.value.copy(syncing = false, syncError = shelf.directoryIssue != null, shelf = shelf)
+            }
         }
     }
 
     // Explicitly invoked from a confirmation dialog. The user, not recomposition, starts the operation.
-    fun change(gateway: QqGateway, affected: MusicPlaylistSummary?,
-               action: suspend QqEdits.() -> Unit, done: (Boolean) -> Unit) {
+    fun change(gateway: QqGateway, affected: MusicPlaylistSummary?, like: QqLikeChange?,
+               action: suspend QqEdits.() -> Unit, done: (QqWriteResult) -> Unit) {
         if (edit?.isActive == true || state.value.gateway !== gateway || owner != gateway.owner) return
         edit = viewModelScope.launch {
             state.value = state.value.copy(writing = true)
             try {
-                QqEdits(gateway).action()
+                if (like != null && (affected == null || affected.dirId != 201 ||
+                    state.value.shelf.lists.none { it.dirId == 201 && it.id == affected.id })) {
+                    done(QqWriteResult.INVALID)
+                    return@launch
+                }
+                val verify: (suspend () -> Boolean)? = if (like != null && affected != null) ({
+                    // Bypass both memory and disk. A timed-out write must never be checked against pre-write rows.
+                    val current = affected.copy(trackCount = null)
+                    var ids: Set<String>? = null
+                    account.songs(gateway.owner, current) { rows -> ids = rows.mapTo(hashSetOf()) { it.remoteId } }
+                    state.value.gateway === gateway && ids?.let(like::matches) == true
+                }) else null
+                val result = submitQqChange({ QqEdits(gateway).action() }, verify)
                 ensureActive()
-                if (owner != gateway.owner) return@launch
+                if (owner != gateway.owner || state.value.gateway !== gateway) return@launch
+                if (result != QqWriteResult.CONFIRMED) {
+                    if (like != null && result == QqWriteResult.UNKNOWN) {
+                        discardLikedQuery()
+                        playlists.invalidate()
+                        val current = state.value
+                        state.value = if (current.opened?.dirId == 201)
+                            current.copy(likes = null, loading = false, trackError = true)
+                        else current.copy(likes = null)
+                    }
+                    done(result)
+                    return@launch
+                }
                 if (affected != null) {
                     playlists.invalidate()
-                    if (affected.dirId == 201) state.value = state.value.copy(likes = null)
+                    if (affected.dirId == 201) {
+                        discardLikedQuery()
+                        val known = state.value.likes
+                        state.value = state.value.copy(likes = if (like == null) null else known?.confirmed(like))
+                    }
                     if (state.value.opened?.id == affected.id) {
                         detail?.cancel()
                         detail = null
                         open(affected.copy(trackCount = null))
                     }
                 }
-                syncLibrary()
-                done(true)
+                syncLibrary(if (like != null) QqReadPlan.single(null) else QqReadPlan.all)
+                done(QqWriteResult.CONFIRMED)
             } catch (cancel: CancellationException) { throw cancel }
-            catch (_: Exception) { if (isActive && owner == gateway.owner) done(false) }
+            catch (_: Exception) { if (isActive && state.value.gateway === gateway) done(QqWriteResult.UNKNOWN) }
             finally {
                 if (state.value.gateway === gateway) state.value = state.value.copy(writing = false)
             }
         }
     }
 
-    suspend fun likedSongs(gateway: QqGateway, list: MusicPlaylistSummary): Set<String> {
-        check(list.dirId == 201 && gateway === state.value.gateway)
-        state.value.likes?.let { return it }
-        var ids = emptySet<String>()
-        playlists.load(gateway.owner, list.id.value, list.trackCount, false, { rows ->
-            ids = rows.mapTo(hashSetOf()) { it.remoteId }
-        }) { publish -> account.songs(gateway.owner, list, publish) }
-        check(state.value.gateway === gateway)
-        state.value = state.value.copy(likes = ids)
-        return ids
+    suspend fun checkLike(gateway: QqGateway, list: MusicPlaylistSummary, track: Track) {
+        check(gateway === state.value.gateway && track.sourceId == gateway.owner && !state.value.writing)
+        if (state.value.likeStatus(track) == null) readLikes(gateway, list).join()
+    }
+
+    // The playlist and the player's heart observe the same request. Navigating to an
+    // ordinary list must not let a late page replace that list or cancel a heart check.
+    private fun readLikes(gateway: QqGateway, list: MusicPlaylistSummary): Job {
+        check(list.dirId == 201 && gateway === state.value.gateway && owner == gateway.owner)
+        val key = list.id.value
+        val query = likedQuery?.takeIf { it.gateway === gateway && it.listId == key } ?: run {
+            discardLikedQuery()
+            LikedQuery(gateway, key).also { likedQuery = it }
+        }
+        fun showing() = state.value.opened?.let { it.dirId == 201 && it.id == list.id } == true
+        if (showing()) state.value = state.value.copy(songs = query.visible, loading = true, trackError = false)
+        query.job?.takeIf { it.isActive }?.let { return it }
+        return viewModelScope.launch {
+            fun index(rows: List<Track>, complete: Boolean) =
+                QqLikes(gateway.owner, key, rows.mapTo(hashSetOf()) { it.remoteId }, complete)
+            var latest: List<Track> = emptyList()
+            try {
+                playlists.load(gateway.owner, list, query.failed, { rows ->
+                    latest = rows
+                    if (rows.size >= query.visible.size) {
+                        query.visible = rows
+                        if (showing()) state.value = state.value.copy(songs = rows)
+                    }
+                }) { publish ->
+                    account.likedRows(gateway.owner, list, query.reader) { rows ->
+                        ensureActive()
+                        publish(rows)
+                        // Only fresh server rows (not stale disk previews) prove presence.
+                        state.value = state.value.copy(likes = index(rows, false))
+                    }
+                }
+                ensureActive()
+                if (likedQuery !== query) return@launch
+                query.visible = latest
+                query.failed = false
+                val current = state.value.copy(likes = index(latest, true))
+                state.value = if (showing()) current.copy(loading = false, songs = latest, trackError = false) else current
+            } catch (e: CancellationException) { throw e }
+            catch (failure: Exception) {
+                if (!isActive || likedQuery !== query) return@launch
+                query.failed = true
+                android.util.Log.w("NightWaveQQ", "Liked read stopped: rows=" + query.visible.size +
+                    " type=" + failure.javaClass.simpleName)
+                if (showing()) state.value = state.value.copy(loading = false, trackError = true)
+            }
+        }.also { query.job = it }
     }
 
     fun open(list: MusicPlaylistSummary) {
         val id = owner ?: return
+        if (list.dirId == 201) {
+            val gateway = state.value.gateway ?: return
+            detail?.cancel()
+            detail = null
+            state.value = state.value.copy(opened = list, songs = emptyList(), loading = true, trackError = false)
+            readLikes(gateway, list)
+            return
+        }
         if (state.value.opened?.id == list.id && detail?.isActive == true) return
         detail?.cancel()
         detail = viewModelScope.launch {
@@ -318,12 +449,11 @@ internal class QqLibrary(application: Application) : AndroidViewModel(applicatio
             state.value = state.value.copy(opened = list, songs = retained, loading = true, trackError = false)
             try {
                 var latest = retained
-                playlists.load(id, list.id.value, list.trackCount, retained.isNotEmpty(), { rows ->
+                playlists.load(id, list, retained.isNotEmpty(), { rows ->
                     latest = rows
                     if (rows.size >= retained.size) state.value = state.value.copy(songs = rows)
                 }) { publish -> account.songs(id, list, publish) }
-                state.value = state.value.copy(loading = false, songs = latest,
-                    likes = if (list.dirId == 201) latest.mapTo(hashSetOf()) { it.remoteId } else state.value.likes)
+                state.value = state.value.copy(loading = false, songs = latest)
             } catch (cancel: CancellationException) { throw cancel }
             catch (failure: Exception) {
                 if (isActive) {
@@ -338,6 +468,7 @@ internal class QqLibrary(application: Application) : AndroidViewModel(applicatio
     fun signOut(stop: () -> Unit) {
         val id = owner ?: return
         owner = null
+        discardLikedQuery()
         edit?.cancel()
         sync?.cancel()
         detail?.cancel()
@@ -347,6 +478,15 @@ internal class QqLibrary(application: Application) : AndroidViewModel(applicatio
         account.clear()
         viewModelScope.launch {
             try {
+                withContext(Dispatchers.IO) {
+                    try {
+                        io.github.lizhongpin167.nightwave.data.AccountPhotos.clear(app, id)
+                    } catch (cancel: CancellationException) {
+                        throw cancel
+                    } catch (_: Exception) {
+                        // An unavailable avatar file must not block removal of the account's tracks.
+                    }
+                }
                 playlists.forget(id)
                 app.repository.dao.deleteTracks(id)
             }

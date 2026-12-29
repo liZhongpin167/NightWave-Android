@@ -4,17 +4,21 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.*
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.*
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
 import io.github.lizhongpin167.nightwave.R
 import io.github.lizhongpin167.nightwave.provider.qq.QqKind
 
@@ -23,36 +27,41 @@ private val shortcuts = listOf(
     QqKind.NEW_SONGS to R.string.q4_new_tracks, QqKind.NEW_ALBUMS to R.string.q4_releases
 )
 
-@Composable internal fun QqShortcuts(hub: QqHub) {
+@Composable internal fun QqShortcuts(hub: QqHub, close: () -> Unit) {
+    val explore: (QqKind) -> Unit = { close(); hub.explore(it) }
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val paired = maxWidth < 296.dp
         if (maxWidth >= 720.dp) {
             Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Feature(hub, true, Modifier.weight(1f).fillMaxHeight())
-                Feature(hub, false, Modifier.weight(1f).fillMaxHeight())
-                ShelfIcons(hub, true, Modifier.weight(1.35f).fillMaxHeight())
+                Feature(explore, hub.homeArtwork.daily, Modifier.weight(1f).fillMaxHeight())
+                Feature(explore, hub.homeArtwork.radio, Modifier.weight(1f).fillMaxHeight())
+                ShelfIcons(explore, true, Modifier.weight(1.35f).fillMaxHeight())
             }
         } else {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Feature(hub, true, Modifier.weight(1f).fillMaxHeight())
-                    Feature(hub, false, Modifier.weight(1f).fillMaxHeight())
+                    Feature(explore, hub.homeArtwork.daily, Modifier.weight(1f).fillMaxHeight())
+                    Feature(explore, hub.homeArtwork.radio, Modifier.weight(1f).fillMaxHeight())
                 }
-                ShelfIcons(hub, paired, Modifier.fillMaxWidth())
+                ShelfIcons(explore, paired, Modifier.fillMaxWidth())
             }
         }
     }
 }
 
-@Composable private fun Feature(hub: QqHub, daily: Boolean, modifier: Modifier) {
+@Composable private fun Feature(explore: (QqKind) -> Unit, tile: QqHomeArtwork.Tile, modifier: Modifier) {
+    val daily = tile.kind == QqKind.DAILY
+    val cover = tile.cover
+    val decoded = remember(tile, cover) { mutableStateOf(false) }
+    val belowTitle = 86.dp
     val shape = waveShape(22.dp)
     val label = word(if (daily) R.string.q4_daily else R.string.q4_radio)
     val sky = if (daily) listOf(Color(0xff302754), Color(0xff805680), Color(0xfff7a184))
         else listOf(Color(0xff102944), Color(0xff176079), Color(0xff44b3aa))
     Box(modifier.surfacePull(shape).glassPanel(shape, MaterialTheme.colorScheme.surface)
         .background(Brush.verticalGradient(sky), alpha = .96f)
-        .waveClick(label) { hub.explore(if (daily) QqKind.DAILY else QqKind.RADIO) }) {
-        Canvas(Modifier.matchParentSize()) {
+        .waveClick(label) { explore(tile.kind) }) {
+        if (!decoded.value) Canvas(Modifier.matchParentSize()) {
             val w = size.width
             val h = size.height
             // The drawing never enters the label, even with a tall translation.
@@ -70,7 +79,17 @@ private val shortcuts = listOf(
                 }
             }
         }
-        Text(label, Modifier.padding(start = 14.dp, top = 11.dp, end = 10.dp, bottom = 86.dp),
+        if (cover != null) key(tile, cover) {
+            AsyncImage(cover, null, Modifier.matchParentSize(), contentScale = ContentScale.Crop,
+                onSuccess = { decoded.value = true }, onError = { tile.onError(cover) })
+            if (decoded.value) Canvas(Modifier.matchParentSize()) {
+                // Even a wrapped title on an all-white cover stays in the darkest band.
+                val shade = if (daily) Color(0xaf1a102b) else Color(0xaf071924)
+                drawRect(Brush.verticalGradient(listOf(shade, Color.Transparent),
+                    startY = (size.height - belowTitle.toPx()).coerceAtLeast(0f)))
+            }
+        }
+        Text(label, Modifier.padding(start = 14.dp, top = 11.dp, end = 10.dp, bottom = belowTitle),
             fontSize = 18.sp, lineHeight = 22.sp, fontWeight = FontWeight.Bold, color = Color.White)
     }
 }
@@ -138,14 +157,14 @@ private fun DrawScope.receiver() {
     star(25f,32f,6f); star(42f,17f,3f)
 }
 
-@Composable private fun ShelfIcons(hub: QqHub, paired: Boolean, modifier: Modifier) {
+@Composable private fun ShelfIcons(explore: (QqKind) -> Unit, paired: Boolean, modifier: Modifier) {
     Column(modifier.glassPanel(waveShape(22.dp), MaterialTheme.colorScheme.surface)
         .padding(4.dp), verticalArrangement = Arrangement.Center) {
         for (group in shortcuts.chunked(if (paired) 2 else 4)) {
             Row(Modifier.fillMaxWidth()) {
                 for ((kind, caption) in group) {
                     val label = word(caption)
-                    val cell = Modifier.weight(1f).waveClick(label) { hub.explore(kind) }.padding(5.dp)
+                    val cell = Modifier.weight(1f).waveClick(label) { explore(kind) }.padding(5.dp)
                     if (paired) Row(cell.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
                         Emblem(kind)
                         Text(label, Modifier.padding(start = 5.dp), fontSize = 13.sp, lineHeight = 16.sp)

@@ -12,15 +12,12 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
-import coil.compose.AsyncImage
 import io.github.lizhongpin167.nightwave.R
 import io.github.lizhongpin167.nightwave.ui.*
+import io.github.lizhongpin167.nightwave.ui.Text
 
 internal enum class Overlay { Account, SignOut, Pins }
 
@@ -32,9 +29,7 @@ internal enum class Overlay { Account, SignOut, Pins }
         Panel {
             Line(Modifier.fillMaxWidth().waveClick{show(Overlay.Account)}.padding(vertical=15.dp),
                 verticalAlignment=Alignment.CenterVertically) {
-                val fallback=painterResource(R.drawable.voyage_0)
-                AsyncImage(c.profileImage,"账号详情",Modifier.size(48.dp).clip(CircleShape),
-                    fallback=fallback,error=fallback,contentScale=ContentScale.Crop)
+                AccountPortrait(c.portraitOwner, c.profileImage, Modifier.size(48.dp))
                 Column(Modifier.weight(1f).padding(horizontal=12.dp)) {
                     Text(c.profile.ifBlank{displayLabel("我的账号")},fontSize=17.sp,fontWeight=FontWeight.Bold,maxLines=1,overflow=TextOverflow.Ellipsis)
                     Text("Spotify",fontSize=12.sp,color=LocalContentColor.current.copy(alpha=.65f))
@@ -99,12 +94,14 @@ internal enum class Overlay { Account, SignOut, Pins }
     },confirmButton={WaveTextButton(close){Text(word(R.string.done))}})
 }
 
-@Composable internal fun PlaylistRail(lists:List<Row>,artist:Boolean,open:(Row)->Unit) {
+@Composable internal fun PlaylistRail(lists:List<Row>,artist:Boolean,entry:PlaylistEntry? = null,open:(Row)->Unit) {
     LazyRow(horizontalArrangement=Arrangement.spacedBy(14.dp)) {
         items(lists) { list ->
             Column(Modifier.width(116.dp).waveClick{open(list)},
                 horizontalAlignment = if (artist) Alignment.CenterHorizontally else Alignment.Start) {
-                if (artist) ArtistPortrait(list.image, Modifier.size(116.dp)) else Thumb(list.image,116.dp)
+                if (artist) ArtistPortrait(list.image, Modifier.size(116.dp))
+                else if (entry != null) Box(Modifier.orbitArtwork(list.playlistKey(entry))) { Thumb(list.image,116.dp) }
+                else Thumb(list.image,116.dp)
                 Text(list.title,Modifier.padding(top=7.dp),fontSize=14.sp,fontWeight=FontWeight.Medium,
                     maxLines=1,overflow=TextOverflow.Ellipsis)
                 if(!artist && list.subtitle.isNotBlank()) Text(list.subtitle,maxLines=1,overflow=TextOverflow.Ellipsis,

@@ -1,17 +1,28 @@
 package io.github.lizhongpin167.nightwave
 
-import io.github.lizhongpin167.nightwave.data.*
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.mutablePreferencesOf
+import io.github.lizhongpin167.nightwave.data.Appearance
+import io.github.lizhongpin167.nightwave.data.readAppearance
 import io.github.lizhongpin167.nightwave.ui.NightMotion
 import org.junit.Assert.*
 import org.junit.Test
 
 class PlayerTime110Test {
-    @Test fun oldDefaultsAndExplicitTiming() {
-        assertEquals(720, Appearance().playerTransitionMs)
-        for (old in listOf(null,420,480)) assertEquals(720,playerTime(old,false,false))
-        assertEquals(720,playerTime(480,true,false))
-        for (manual in listOf(200,420,520,640,720,800)) assertEquals(manual,playerTime(manual,true,false))
-        assertEquals(480,playerTime(480,true,true))
+    @Test fun oldTimingAndPopInKeysAreIgnored() {
+        val stored = mutablePreferencesOf()
+        assertEquals(Appearance(), stored.readAppearance())
+        assertEquals(450, Appearance().playerTransitionMs)
+        stored[booleanPreferencesKey("playerPopIn")] = true
+        stored[booleanPreferencesKey("tideTiming")] = true
+        stored[booleanPreferencesKey("playerTiming110")] = true
+        for (old in listOf(200, 400, 420, 480, 520, 640, 720, 800)) {
+            stored[intPreferencesKey("playerTransitionMs")] = old
+            val appearance = stored.readAppearance()
+            assertEquals(450, appearance.playerTransitionMs)
+            assertFalse(appearance.playerPopIn)
+        }
     }
 
     @Test fun playerHasRoomToMoveAfterFirstQuarter() {
@@ -20,7 +31,9 @@ class PlayerTime110Test {
         assertTrue(curve.transform(.25f) < NightMotion.Smooth.transform(.25f))
         assertTrue(curve.transform(.5f) in .56f.. .86f)
         assertTrue((0..99).all { curve.transform(it/100f) <= curve.transform((it+1)/100f) })
-        assertEquals(150,NightMotion(true,true).duration(640))
-        assertEquals(0,NightMotion(false).duration(640))
+        val duration = Appearance().playerTransitionMs
+        assertEquals(450, NightMotion(true).duration(duration))
+        assertEquals(150, NightMotion(true, true).duration(duration))
+        assertEquals(0, NightMotion(false).duration(duration))
     }
 }

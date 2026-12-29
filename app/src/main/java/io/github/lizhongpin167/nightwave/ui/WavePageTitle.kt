@@ -3,7 +3,6 @@ package io.github.lizhongpin167.nightwave.ui
 import androidx.compose.animation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Text
 import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -14,8 +13,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.sp
 
-@Composable internal fun RowScope.BrowserHeading(title: String, sub: Boolean, back: () -> Unit) {
+@Composable internal fun RowScope.BrowserHeading(title: String, sub: Boolean,
+    leading: @Composable RowScope.() -> Unit = {}, back: () -> Unit) {
     if (sub) WaveIconButton(back) { Icon(WaveIcons.Back, displayLabel("返回")) }
+    leading()
     WavePageTitle(title, sub, Modifier.weight(1f).padding(start = 6.dp).heightIn(min = 48.dp))
 }
 

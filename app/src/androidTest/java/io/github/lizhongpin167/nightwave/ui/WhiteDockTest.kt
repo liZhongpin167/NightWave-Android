@@ -24,9 +24,12 @@ import org.junit.*
 class WhiteDockTest {
     @get:Rule val rule = createComposeRule()
 
-    @Test fun miniAndNav() {
+    @Test fun miniAndNav() = exercise(20f, "white-dock.png")
+    @Test fun clearMiniAndNav() = exercise(1f, "white-dock-clear.png")
+
+    private fun exercise(blur: Float, output: String) {
         Assume.assumeTrue(Build.HARDWARE in setOf("ranchu", "goldfish"))
-        val appearance = Appearance(theme = "mono_light")
+        val appearance = Appearance(theme = "mono_light", navigationBlur = blur)
         val track = Track(id="wave", sourceId="local", path="", title="夜航漫游", artist="NightWave", duration=120000L)
         val player = object : PlayerPort {
             override val state = MutableStateFlow(Playing(id=track.id,duration=track.duration))
@@ -48,7 +51,7 @@ class WhiteDockTest {
                 CompositionLocalProvider(LocalDockMasks provides masks, LocalLanguage provides zh,
                     LocalContentColor provides Color.Black) {
                     Box(Modifier.fillMaxWidth().height(248.dp).testTag("frame").background(Color(0xffeef1f0))) {
-                        Column(Modifier.fillMaxSize().frostBehindDock(masks,20f).padding(18.dp)) {
+                        Column(Modifier.fillMaxSize().frostBehindDock(masks,appearance.navigationBlur).padding(18.dp)) {
                             Text("最近添加",style=MaterialTheme.typography.titleLarge)
                             repeat(3) {
                                 Row(Modifier.padding(vertical=7.dp),verticalAlignment=Alignment.CenterVertically) {
@@ -68,7 +71,7 @@ class WhiteDockTest {
         rule.waitForIdle()
         rule.runOnIdle { Assert.assertEquals(2,masks.panes.size) }
         val bmp=rule.onNodeWithTag("frame").captureToImage().asAndroidBitmap()
-        File(context.cacheDir,"white-dock.png").outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG,100,it) }
+        File(context.cacheDir,output).outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG,100,it) }
         for (index in listOf(2,0,1)) {
             rule.onNodeWithText(waveDestinations[index].title).performTouchInput { click() }
             rule.runOnIdle { Assert.assertEquals(index,picked.intValue) }

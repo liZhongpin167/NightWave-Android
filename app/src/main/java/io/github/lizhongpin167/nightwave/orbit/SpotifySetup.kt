@@ -14,6 +14,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.foundation.background
@@ -48,8 +49,11 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import io.github.lizhongpin167.nightwave.R
 import io.github.lizhongpin167.nightwave.ui.*
+import io.github.lizhongpin167.nightwave.ui.Text
 
-@Composable internal fun SpotifySetup(c: OrbitController, account: ProviderAccount, signOut: () -> Unit) {
+@Composable internal fun SpotifySetup(
+    c: OrbitController, account: ProviderAccount, signOut: () -> Unit
+) {
     var replacing by remember(c.client) { mutableStateOf(false) }
     val editing = replacing || c.client.isBlank()
     val state = when {
@@ -60,7 +64,7 @@ import io.github.lizhongpin167.nightwave.ui.*
         c.hasGrant -> "连接中断"
         else -> "未连接"
     }
-    BoxWithConstraints(Modifier.fillMaxSize().navigationBarsPadding(), contentAlignment = Alignment.TopCenter) {
+    BoxWithConstraints(Modifier.fillMaxSize().testTag("spotify-setup").navigationBarsPadding(), contentAlignment = Alignment.TopCenter) {
         val wide = maxWidth >= 740.dp
         val gap = Arrangement.spacedBy(14.dp)
         val form: @Composable () -> Unit = {
@@ -73,25 +77,30 @@ import io.github.lizhongpin167.nightwave.ui.*
                     Spacer(Modifier.width(8.dp))
                     Text(word(R.string.switch_provider))
                 }
-                Panel { EffectsEntry() }
+                Panel {
+                    TodayListeningEntry()
+                    Rule()
+                    EffectsEntry()
+                }
             }
         }
         val scroll = rememberScrollState()
-        val area = Modifier.widthIn(max = if (wide) 980.dp else 510.dp).fillMaxWidth()
-            .verticalScroll(scroll).padding(horizontal = 16.dp, vertical = 12.dp)
-        if (wide) {
-            Line(area, horizontalArrangement = Arrangement.spacedBy(22.dp)) {
-                Column(Modifier.weight(1f), verticalArrangement = gap) {
-                    SpotifyHeader(state, true)
-                    SetupGuide(true)
+        Column(Modifier.widthIn(max = if (wide) 980.dp else 510.dp).fillMaxWidth().padding(horizontal = 16.dp)) {
+            val area = Modifier.fillMaxWidth().verticalScroll(scroll).padding(vertical = 12.dp)
+            if (wide) {
+                Line(area, horizontalArrangement = Arrangement.spacedBy(22.dp)) {
+                    Column(Modifier.weight(1f), verticalArrangement = gap) {
+                        SpotifyHeader(state, true)
+                        SetupGuide(true)
+                    }
+                    Column(Modifier.weight(1f), verticalArrangement = gap) { form() }
                 }
-                Column(Modifier.weight(1.08f), verticalArrangement = gap) { form() }
-            }
-        } else {
-            Column(area, verticalArrangement = gap) {
-                SpotifyHeader(state, false)
-                form()
-                Spacer(Modifier.height(12.dp))
+            } else {
+                Column(area, verticalArrangement = gap) {
+                    SpotifyHeader(state, false)
+                    form()
+                    Spacer(Modifier.height(12.dp))
+                }
             }
         }
     }
@@ -177,7 +186,7 @@ private val Mint = Color(0xff64f0ab)
                 c.hasGrant -> "已保存在本机。如需更换 Client ID，请先退出 Spotify 登录。"
                 !editing -> "Client ID 已保存在本机。"
                 invalid -> "请检查 Client ID，应为 32 位小写字母 a–f 和数字。"
-                else -> "只填写 Client ID，不要填写 Client Secret。"
+                else -> "只填写 Client ID。"
             })
             if (editing) {
                 NightButton(save, Modifier.fillMaxWidth().heightIn(min = 50.dp), enabled = editable && valid, accent = Mint) {
@@ -217,8 +226,9 @@ private val Mint = Color(0xff64f0ab)
                 Hint(word(R.string.spotify_guide_create))
                 WaveTextButton({
                     failure = runCatching { uri.openUri("https://developer.spotify.com/dashboard") }.isFailure
-                }, contentPadding = PaddingValues(0.dp)) {
-                    Text(word(R.string.s_dev), modifier = Modifier.weight(1f, fill = false), textAlign = TextAlign.Start)
+                }, modifier = Modifier.widthIn(min = 208.dp),
+                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp)) {
+                    Text(word(R.string.s_dev), modifier = Modifier.weight(1f, fill = false), textAlign = TextAlign.Center)
                     Icon(Icons.AutoMirrored.Outlined.OpenInNew, null, Modifier.padding(start = 6.dp).size(17.dp))
                 }
                 if (failure) Hint("未找到浏览器，请访问 developer.spotify.com/dashboard")
@@ -251,6 +261,25 @@ private val Mint = Color(0xff64f0ab)
     Panel {
         Column(Modifier.fillMaxWidth().padding(vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(word(R.string.s_link), fontWeight = FontWeight.SemiBold, fontSize = 18.sp)
+            // An offline restart may fail before a Spotify session is available.
+            // Show the last local identity without implying a live connection.
+            if (!c.connected && c.hasGrant && !c.busy && !c.pending) {
+                val owner = c.portraitOwner
+                val cached by produceState<Row?>(null, c, owner) {
+                    value = null
+                    val snapshot = c.readCached("profile")
+                    if (snapshot != null && owner == "spotify:${snapshot.generation}" && c.portraitOwner == owner)
+                        value = snapshot.shelf.rows.singleOrNull()
+                }
+                cached?.let { row ->
+                    Line(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        AccountPortrait(owner, row.image, Modifier.size(40.dp))
+                        Text(row.subtitle.ifBlank { displayLabel("我的账号") },
+                            Modifier.weight(1f).padding(start = 10.dp), maxLines = 1,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                    }
+                }
+            }
             Hint(when {
                 !c.enabled -> "已保留授权和曲库缓存，重新启用即可尝试连接。"
                 c.connected && c.local && c.track?.playing == true -> "请先暂停本机播放，再停用 Spotify。"

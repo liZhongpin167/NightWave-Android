@@ -5,7 +5,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
@@ -16,6 +15,8 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
@@ -31,8 +32,8 @@ internal class PlayerLabelMotion(private val progress: State<Float>) {
     }
 
     private class Pairing {
-        val mini = Endpoint()
-        val full = Endpoint()
+        var mini by mutableStateOf(Endpoint())
+        var full by mutableStateOf(Endpoint())
         fun travelling(t: Float) = t > 0f && t < 1f && mini.ready && full.ready
     }
 
@@ -44,13 +45,24 @@ internal class PlayerLabelMotion(private val progress: State<Float>) {
     fun Label(expanded: Boolean, byline: Boolean, value: String, style: TextStyle,
               ink: Color, lines: Int, modifier: Modifier) {
         val pair = if (byline) artist else title
-        val endpoint = if (expanded) pair.full else pair.mini
-        DisposableEffect(endpoint) {
-            onDispose {
-                endpoint.layout = null
-                endpoint.offset = null
+        // A new face (including an asynchronously loaded local font) invalidates both the
+        // outgoing animation and the measured endpoint. Keep the shared gesture clock alive.
+        key(pair, expanded, LocalDisplayFonts.current, style, lines, LocalDensity.current, LocalLayoutDirection.current) {
+            val endpoint = remember { Endpoint() }
+            DisposableEffect(endpoint) {
+                if (expanded) pair.full = endpoint else pair.mini = endpoint
+                onDispose {
+                    endpoint.layout = null
+                    endpoint.offset = null
+                }
             }
+            MeasuredLabel(pair, endpoint, byline, value, style, ink, lines, modifier)
         }
+    }
+
+    @Composable
+    private fun MeasuredLabel(pair: Pairing, endpoint: Endpoint, byline: Boolean, value: String,
+                              style: TextStyle, ink: Color, lines: Int, modifier: Modifier) {
         val timing = LocalNightMotion.current
         val phase = remember { Animatable(1f) }
         var prior by remember { mutableStateOf<TextLayoutResult?>(null) }
@@ -67,7 +79,8 @@ internal class PlayerLabelMotion(private val progress: State<Float>) {
             } else phase.snapTo(1f)
         }
         SideEffect { endpoint.ink = ink }
-        // Leave the real Text in place for measurement, semantics and artist clicks.
+        // The shared Text applies script spans once. Canvas reuses this exact layout, including
+        // the same line breaks, ellipsis and UTF-16 offsets, rather than measuring a plain String.
         Text(value, modifier.onGloballyPositioned { endpoint.offset = it.positionInRoot() }
             .drawWithContent {
                 if (pair.travelling(progress.value)) return@drawWithContent
@@ -86,15 +99,26 @@ internal class PlayerLabelMotion(private val progress: State<Float>) {
             onTextLayout = { endpoint.layout = it })
     }
 
+    fun roundsCorner(bottom: Float, right: Float): Boolean {
+        val start = title.mini.offset ?: return false
+        val end = title.full.offset ?: return false
+        return start.y >= bottom && end.x >= right
+    }
+
+    // On a wide rail, the title wraps around the moving sleeve. The seek strip
+    // and keys must round the same corner, instead of taking a shortcut through it.
+    fun bend(cover: PlayerCoverMotion?, t: Float, railOnly: Boolean = false): Offset {
+        val start = title.mini.offset ?: return Offset.Zero
+        val end = title.full.offset ?: return Offset.Zero
+        return cover?.labelOffset(start, end, t, railOnly) ?: Offset.Zero
+    }
+
     @Composable
     fun Overlay(cover: PlayerCoverMotion?) {
         Canvas(Modifier.fillMaxSize().onGloballyPositioned { origin = it.positionInRoot() }) {
             val t = progress.value
             if (t <= 0f || t >= 1f) return@Canvas
-            val start = title.mini.offset
-            val end = title.full.offset
-            val bend = if (cover != null && start != null && end != null)
-                cover.labelOffset(start, end, t) else Offset.Zero
+            val bend = bend(cover, t)
             drawPair(title, t, bend)
             drawPair(artist, t, bend)
         }

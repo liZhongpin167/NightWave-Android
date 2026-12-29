@@ -378,7 +378,8 @@ class DeviceTest {
         Assume.assumeTrue(InstrumentationRegistry.getArguments().getString("voyageFixture")=="isolated")
         val dao=app.repository.dao
         dao.saveSource(Source("local","手机音乐","LOCAL"))
-        app.preferences.save(app.preferences.appearance.first().copy(uiStyle="glass",theme="flow",floatingNavigation=true,liquidNavigation=true,predictiveBack=true,motion=true))
+        app.preferences.save(app.preferences.appearance.first().copy(uiStyle="glass",theme="flow",floatingNavigation=true,
+            liquidNavigation=true,predictiveBack=true,motion=true,touchFeedback=false))
         val pictures=listOf(R.drawable.voyage_0,R.drawable.voyage_1,R.drawable.voyage_2,R.drawable.voyage_3,R.drawable.voyage_4,R.drawable.voyage_5)
         val folder=app.getExternalFilesDir("polish")!!.apply{mkdirs()}
         fun shot(name:String) {
@@ -432,7 +433,10 @@ class DeviceTest {
         compose.onNodeWithText("取消").performClick()
         compose.onNodeWithText("外观与动效").performScrollTo().performClick()
         shot("appearance")
-        val predictive=compose.onNodeWithContentDescription("预测性返回")
+        compose.onNodeWithText("播放页动画").assertDoesNotExist()
+        compose.onNodeWithText("动画时长", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("播放进度条").assertExists()
+        val predictive = compose.onNode(hasText("预测性返回") and isToggleable()).performScrollTo()
         predictive.assertIsOn().performClick()
         compose.waitUntil(5000){runBlocking{!app.preferences.appearance.first().predictiveBack}}
         compose.waitForIdle()
@@ -443,7 +447,7 @@ class DeviceTest {
         predictive.assertIsOff().performClick()
         compose.onNodeWithText("开启").performClick()
         compose.waitUntil(5000){runBlocking{app.preferences.appearance.first().predictiveBack}}
-        val toggle=compose.onNodeWithContentDescription("触感反馈")
+        val toggle = compose.onNode(hasText("触感反馈") and isToggleable()).performScrollTo()
         toggle.assertIsOff().performClick()
         compose.waitUntil(5000) { runBlocking { app.preferences.appearance.first().touchFeedback } }
         compose.waitForIdle()
@@ -456,7 +460,7 @@ class DeviceTest {
         compose.waitForIdle()
         toggle.assertIsOff()
         compose.onNodeWithText("试一试").assertDoesNotExist()
-        compose.onNodeWithText("纯白").performClick()
+        compose.onNodeWithText("柔白").performClick()
         compose.waitForIdle()
         compose.onNodeWithText("流彩玻璃").performClick()
         compose.waitForIdle()
@@ -668,7 +672,7 @@ class DeviceTest {
         compose.waitUntil(10000) {runBlocking {app.preferences.appearance.first()}.uiStyle=="miuix"}
         compose.waitForIdle();Thread.sleep(500);capture("settings-miuix.png")
         compose.onNodeWithText("流彩玻璃").assertDoesNotExist()
-        compose.onNodeWithText("纯白").assertIsSelected()
+        compose.onNodeWithText("柔白").assertIsSelected()
         compose.onNodeWithText("音乐库").performClick();compose.onNodeWithText("全部歌曲").performClick();compose.mainClock.advanceTimeBy(700);compose.waitForIdle();Thread.sleep(400);capture("library-miuix.png")
         compose.onNodeWithText("专辑",useUnmergedTree=true).performClick();compose.waitForIdle();Thread.sleep(300);capture("albums-miuix.png")
 

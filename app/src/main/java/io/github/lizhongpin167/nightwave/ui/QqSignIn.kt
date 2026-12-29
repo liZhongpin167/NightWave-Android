@@ -1,7 +1,6 @@
 package io.github.lizhongpin167.nightwave.ui
 
 import android.content.ContentValues
-import androidx.activity.compose.BackHandler
 import androidx.compose.ui.platform.LocalFocusManager
 import com.lladlam.melox.core.provider.qqmusic.PhoneTipSource
 import android.content.Context
@@ -63,7 +62,6 @@ import kotlinx.coroutines.*
 @Composable private fun SmsDetails(issue: SmsIssue, status: SmsStatus, close: () -> Unit) {
     val focus = LocalFocusManager.current
     LaunchedEffect(Unit) { focus.clearFocus(force = true) }
-    BackHandler(onBack = close)
     Text(word(R.string.qq_report), style = MaterialTheme.typography.titleMedium)
     SmsFailureLabel(issue, status)
     if (issue.problem == SmsProblem.SERVICE) {
@@ -106,7 +104,13 @@ import kotlinx.coroutines.*
     }
     var details by remember(issue, status) { mutableStateOf(false) }
     if (details && issue != null) {
-        SmsDetails(issue, status) { details = false }
+        // Keep number and verification fields unmounted even while rewinding.
+        val close = { details = false }
+        Column(Modifier.fillMaxWidth().then(dismissBack(true, close)),
+            horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            SmsDetails(issue, status, close)
+        }
         return
     }
     Text(word(R.string.qq_phone), style = MaterialTheme.typography.titleMedium)

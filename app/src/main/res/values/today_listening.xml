@@ -1,0 +1,10 @@
+<resources>
+    <string name="listening_today">Today’s Listening</string>
+    <string name="listening_total">Total listening time</string>
+    <string name="listening_empty">No songs played today</string>
+    <string name="listening_empty_hint">Play a song to see how long you listened.</string>
+    <string name="listening_under_second">&lt;1 s</string>
+    <string name="listening_untitled">Untitled song</string>
+    <string name="listening_unknown_artist">Unknown artist</string>
+    <string name="listening_server">Server</string>
+</resources>

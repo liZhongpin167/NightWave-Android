@@ -30,7 +30,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.lladlam.melox.core.provider.qqmusic.PhoneCodeField
 import io.github.lizhongpin167.nightwave.R
@@ -96,7 +95,7 @@ import kotlinx.coroutines.delay
     val sending = page.afterOpen == SmsStatus.RETRY_SEND
     var generation by remember(page) { mutableIntStateOf(0) }
     var submitted by remember(page) { mutableStateOf(false) }
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(
+    NightDialog(onDismissRequest = onDismiss, properties = DialogProperties(
         usePlatformDefaultWidth = false, dismissOnClickOutside = false
     )) {
         WindowTouch {

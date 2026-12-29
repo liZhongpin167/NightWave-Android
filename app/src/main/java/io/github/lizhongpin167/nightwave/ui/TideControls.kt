@@ -36,14 +36,14 @@ internal fun transportPoints(fraction: Float, points: FloatArray) {
 }
 
 @Composable
-internal fun TideTransport(pause: Boolean, tint: Color, diameter: Dp, animate: Boolean) {
+internal fun TideTransport(pause: Boolean, tint: Color, diameter: Dp, animate: Boolean, modifier: Modifier = Modifier) {
     val timing = LocalNightMotion.current
     val phase = animateFloatAsState(if (pause) 1f else 0f,
         timing.transition(if (!animate) 0 else if (pause) NightMotion.PLAY else NightMotion.PAUSE),
         label = "transport morph")
     val points = remember { FloatArray(16) }
     val path = remember { Path() }
-    Canvas(Modifier.size(diameter)) {
+    Canvas(modifier.size(diameter)) {
         transportPoints(phase.value, points)
         val unit = size.minDimension / 24f
         path.reset()

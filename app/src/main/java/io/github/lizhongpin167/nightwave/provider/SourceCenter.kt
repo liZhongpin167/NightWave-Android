@@ -12,6 +12,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Path
@@ -24,6 +25,10 @@ import androidx.compose.ui.unit.sp
 import io.github.lizhongpin167.nightwave.R
 import io.github.lizhongpin167.nightwave.data.Appearance
 import io.github.lizhongpin167.nightwave.ui.*
+import io.github.lizhongpin167.nightwave.ui.Text
+
+internal val MusicSource.pickerIcon: Int
+    get() = if (this == MusicSource.LOCAL) R.drawable.local_music_mark else cover
 
 @Composable internal fun SourceCenter(current: MusicSource?, requested: MusicSource?, appearance: Appearance,
     active: MusicProvider?, close: () -> Unit, confirm: (MusicSource) -> Unit) {
@@ -37,6 +42,8 @@ import io.github.lizhongpin167.nightwave.ui.*
                     SourceArt(source, when {
                         source == current -> active?.summary ?: "正在使用"
                         requested == source -> "打开分享链接"
+                        source == MusicSource.LOCAL -> word(R.string.service_local_intro)
+                        source == MusicSource.QQ -> word(R.string.qq_intro)
                         else -> source.detail
                     })
                 }
@@ -56,15 +63,22 @@ import io.github.lizhongpin167.nightwave.ui.*
                             MusicSource.QQ -> R.string.qq_short
                             MusicSource.APPLE -> R.string.service_apple
                         }
-                        ListeningCard(item.title, word(detail), item.cover, item == choice,
+                        ListeningCard(item.title, word(detail), item.pickerIcon, item == choice,
                             MaterialTheme.colorScheme.primary, appearance.motion, compact = true) { choice = item }
                     }
                 }
-                SourceNote(reason ?: when {
+                SourceNote(word(when (choice) {
+                    MusicSource.LOCAL -> R.string.service_help
+                    MusicSource.SPOTIFY -> R.string.service_spotify_help
+                    MusicSource.QQ -> R.string.service_qq_help
+                    MusicSource.APPLE -> R.string.service_apple
+                }))
+                val notice = reason ?: when {
                     requested != null && choice != requested -> "选择其他音源将取消打开这条分享。"
-                    current == MusicSource.SPOTIFY -> "切换后，夜航会为您保留 Spotify 的授权。"
-                    else -> word(R.string.service_help)
-                })
+                    current == MusicSource.SPOTIFY && choice != current -> "切换后，夜航会为您保留 Spotify 的授权。"
+                    else -> null
+                }
+                if (notice != null) SourceNote(notice)
             }
         }
     }
@@ -114,18 +128,29 @@ import io.github.lizhongpin167.nightwave.ui.*
 @Composable internal fun SourceArt(source: MusicSource, subtitle: String) {
     BoxWithConstraints(Modifier.fillMaxWidth().clip(RoundedCornerShape(26.dp))) {
         val tall = LocalTablet.current && maxWidth > 330.dp && maxHeight > 300.dp
+        val local = source == MusicSource.LOCAL
+        val targetSize = if (tall) 160.dp else 98.dp
+        val diameter = if (local) minOf(targetSize, maxWidth * .4f) else targetSize
         Box(Modifier.fillMaxWidth().heightIn(min = if (tall) 262.dp else 128.dp), contentAlignment = Alignment.BottomStart) {
             SourceHorizon(source, Modifier.matchParentSize())
-            val diameter = if (tall) 160.dp else 98.dp
-            val anchor = Modifier.align(Alignment.TopEnd).padding(end = if (tall) 34.dp else 12.dp,
+            val inset = if (tall) 34.dp else 12.dp
+            val anchor = Modifier.align(Alignment.TopEnd).padding(end = inset,
                 top = if (tall) 28.dp else 12.dp).size(diameter)
-            val symbol = painterResource(source.cover)
-            Image(symbol, null, anchor.blur(20.dp), alpha = .48f)
-            Image(symbol, null, anchor.clip(CircleShape), alpha = .84f)
+            val symbol = painterResource(source.pickerIcon)
+            // SourceHorizon already lights the local tile. A second, bounded blur
+            // would fill its transparent corners with a pale square.
+            if (!local) {
+                Image(symbol, null, anchor.blur(20.dp, edgeTreatment = BlurredEdgeTreatment.Unbounded), alpha = .48f)
+                Image(symbol, null, anchor.clip(CircleShape), alpha = .84f)
+            }
             Box(Modifier.matchParentSize().background(Brush.horizontalGradient(
                 listOf(Color(0x96040b21), Color.Transparent))).background(Brush.verticalGradient(
                 0f to Color.Transparent, .42f to Color.Transparent, 1f to Color(0xe0060d23))))
-            Column(Modifier.fillMaxWidth(if (tall) .94f else .74f).padding(horizontal = 18.dp, vertical = 15.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            // Keep the white tile above the scrim and out of the text column.
+            if (local) Image(symbol, null, anchor)
+            val caption = if (local) Modifier.fillMaxWidth().padding(end = diameter + inset)
+                else Modifier.fillMaxWidth(if (tall) .94f else .74f)
+            Column(caption.padding(horizontal = 18.dp, vertical = 15.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(displayLabel(source.title), color = Color.White, fontWeight = FontWeight.Bold, fontSize = 27.sp)
                 Text(displayLabel(subtitle), color = Color(0xffe1efff), fontSize = 14.sp)
             }

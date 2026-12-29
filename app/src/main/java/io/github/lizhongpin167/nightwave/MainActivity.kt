@@ -5,11 +5,14 @@ import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.core.MutableTransitionState
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.rememberTransition
+import androidx.compose.animation.core.Animatable
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.size
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.activity.compose.setContent
@@ -28,8 +31,7 @@ import io.github.lizhongpin167.nightwave.orbit.OnlineHost
 import io.github.lizhongpin167.nightwave.ui.*
 
 class MainActivity : ComponentActivity() {
-    private var online:MusicProvider?=null
-    private var local:PlayerModel?=null
+    private var online:SpotifyProvider?=null
 
     private var shared by mutableStateOf<SharedItem?>(null)
     private fun receive(intent: Intent):Boolean {
@@ -76,20 +78,24 @@ class MainActivity : ComponentActivity() {
                 intent.action!=Intent.ACTION_VIEW && !prefs.getBoolean("languageTour90",false)) }
             val current=source
             var previousLibrary by remember { mutableStateOf<MusicSource?>(null) }
+            var startShares by remember { mutableStateOf(emptyMap<MusicSource, Float>()) }
             val libraryDirection = if (current == null) 0 else previousLibrary?.let { switchDirection(it, current) } ?: 0
-            fun selectSource(next: MusicSource, fromLibrary: Boolean) {
-                val blocked = if (next != current) online?.blockedReason else null
+            fun selectSource(next: MusicSource, fromLibrary: Boolean, shares: Map<MusicSource, Float> = emptyMap()) {
+                val blocked = if (current == MusicSource.SPOTIFY && next != current) online?.blockedReason else null
                 if (blocked != null) {
                     android.widget.Toast.makeText(this, blocked, android.widget.Toast.LENGTH_SHORT).show()
                 } else {
                     if (next != shared?.source) shared = null
                     if (next != current) {
-                        if (current?.usesLibraryPlayer==true && !next.usesLibraryPlayer) local?.pauseForOnline()
                         prefs.edit {
                             putString("listening", next.mode.name)
                             putString("provider", next.key)
                         }
                         previousLibrary = if (fromLibrary) current else null
+                        startShares = shares
+                        // A live SDK renderer can outlast its page. Reset browsing, not playback,
+                        // before composing the new header and tab clocks.
+                        if (fromLibrary && next == MusicSource.SPOTIFY) online?.controller?.selectTab(1)
                         source = next
                     }
                     picking = false
@@ -107,59 +113,69 @@ class MainActivity : ComponentActivity() {
                 if (arrival.value == 0f) return@LaunchedEffect
                 if (!timing.enabled) { arrival.snapTo(0f); return@LaunchedEffect }
                 ready.await()
-                withFrameNanos { }
-                arrival.animateTo(0f, timing.transition(NightMotion.PAGE))
+                arrival.animateTo(0f, timing.transition(NightMotion.PEER))
             }
             val shortcuts = current?.let { selected ->
-                LibraryNavigation(selected, libraryDirection, arrival.asState(), previousLibrary, { ready.complete(Unit) }) { next ->
-                    if (!picking && !replay && shared == null && next != selected)
-                        selectSource(next, true)
+                LibraryNavigation(selected, libraryDirection, arrival.asState(), previousLibrary, { ready.complete(Unit) }, startShares) { next ->
+                    if (!picking && !replay && shared == null && source == selected && next != selected) {
+                        val interrupted = if (arrival.value == 0f) emptyMap() else MusicSource.available.associateWith {
+                            sourceShare(it == selected, it == previousLibrary, arrival.value, startShares[it])
+                        }
+                        selectSource(next, true, interrupted)
+                    }
                 }
             }
             CompositionLocalProvider(LocalLanguage provides rememberLanguage(), LocalModePicker provides {picking=true},
                 LocalLibraryNavigation provides shortcuts) {
                 val pickerVisible = picking || (current == null && shared != null)
-                val pickerState = remember { MutableTransitionState(false) }
-                pickerState.targetState = pickerVisible
-                val picker = rememberTransition(pickerState, label = "provider picker")
-                val progress = picker.animateFloat({ timing.transition(280) }, label = "provider slide") {
-                    if (it) 1f else 0f
+                val progress = remember { Animatable(0f) }
+                var edge by remember { mutableFloatStateOf(1f) }
+                LaunchedEffect(pickerVisible, timing) {
+                    if (pickerVisible) edge = 1f
+                    val target = if (pickerVisible) 1f else 0f
+                    val remaining = kotlin.math.abs(target - progress.value)
+                    progress.animateTo(target, timing.transition((280 * remaining).toInt()))
                 }
-                val presenting = pickerVisible || pickerState.currentState || !pickerState.isIdle
+                val moving by remember { derivedStateOf { progress.value > 0f } }
+                val presenting = pickerVisible || moving
                 val behind = if (presenting) Modifier.fillMaxSize().graphicsLayer {
-                    val depth = progress.value
-                    translationX = -size.width * .16f * depth
-                    alpha = 1f - .36f * depth
-                    scaleX = 1f - .04f * depth
-                    scaleY = scaleX
+                    translationX = -size.width * .18f * edge * progress.value
+                }.drawWithContent {
+                    drawContent()
+                    drawRect(Color.Black, alpha = predictiveParentShade(progress.value))
                 } else Modifier
                 Box(if (replay || presenting) behind.clearAndSetSemantics {} else behind) {
+                    // The SDK renders audio in this WebView, not in the Spotify page.
+                    // Keep the same renderer (including a paused queue) across library visits.
+                    var instance by remember { mutableIntStateOf(0) }
+                    val spotify = if (current == MusicSource.SPOTIFY || online?.controller?.keepRenderer == true) key(instance) {
+                        val provider = remember {
+                            MusicSource.SPOTIFY.createProvider(this@MainActivity) { instance++ }.also {
+                                if (libraryDirection != 0) it.controller.tab = 1
+                            }
+                        }
+                        DisposableEffect(provider) {
+                            online = provider
+                            provider.start()
+                            onDispose { online = null; provider.release() }
+                        }
+                        AndroidView({ provider.controller.host }, Modifier.size(1.dp))
+                        provider
+                    } else null
                     when(current){
                         MusicSource.LOCAL, MusicSource.QQ -> key(current) {
                             val model=viewModel<PlayerModel>()
-                            DisposableEffect(model) {
-                                local = model
-                                model.attachPlayback()
-                                onDispose { local = null }
-                            }
                             NightWave(model, qq=current==MusicSource.QQ)
                         }
                         MusicSource.APPLE -> {
                             io.github.lizhongpin167.nightwave.provider.apple.AppleLibrary(appearance, this@MainActivity)
                         }
                         MusicSource.SPOTIFY -> {
-                            var instance by remember { mutableIntStateOf(0) }
-                            val selected = requireNotNull(current)
-                            key(selected, instance) {
-                                val provider = remember {
-                                    selected.createProvider(this@MainActivity) { instance++ }.also {
-                                        if (libraryDirection != 0) it.controller.tab = 1
-                                    }
-                                }
+                            val provider = requireNotNull(spotify)
+                            key(provider) {
                                 DisposableEffect(provider) {
-                                    online = provider
-                                    provider.start()
-                                    onDispose { online = null; provider.release() }
+                                    provider.controller.browsing = true
+                                    onDispose { provider.controller.browsing = false }
                                 }
                                 LaunchedEffect(provider, shared) {
                                     val item = shared ?: return@LaunchedEffect
@@ -201,12 +217,31 @@ class MainActivity : ComponentActivity() {
                     // Keep the outgoing selection stable even after the new provider is committed.
                     val from = remember { current }
                     val requested = remember { shared?.source }
-                    BackHandler(enabled = from != null) { if (pickerVisible) close() }
+                    // Register after the provider: gestures must never pop a hidden playlist.
+                    // The same clock drives open, rewind and the remaining distance on release.
+                    BackHandler(enabled = from != null && !pickerVisible) {}
+                    CompositionLocalProvider(
+                        LocalNightMotion provides timing,
+                        LocalPredictiveBack provides (appearance.predictiveBack && android.os.Build.VERSION.SDK_INT >= 34),
+                        LocalTouch provides rememberTouchFeedback(appearance.touchFeedback)
+                    ) {
+                        NightBackHandler(from != null && pickerVisible,
+                            seek = { fraction, sign ->
+                                edge = sign
+                                progress.snapTo(1f - fraction)
+                            },
+                            restore = {
+                                progress.animateTo(1f, timing.transition(NightMotion.GLASS_OUT))
+                                edge = 1f
+                            }, onBack = close)
+                    }
                     Box(Modifier.fillMaxSize().pointerInput(Unit) { kotlinx.coroutines.awaitCancellation() }) {
                         Box(Modifier.fillMaxSize().graphicsLayer {
-                            translationX = size.width * (1f - progress.value)
-                        }.pageDepth(false, 1f) { 1f - progress.value }) {
-                            SourceCenter(from, requested, appearance, online, close) { if (pickerVisible) confirm(it) }
+                            translationX = size.width * edge * (1f - progress.value)
+                        }) {
+                            SourceCenter(from, requested, appearance, online.takeIf { from == MusicSource.SPOTIFY }, close) {
+                                if (pickerVisible) confirm(it)
+                            }
                         }
                         if (!pickerVisible) Box(Modifier.fillMaxSize().pointerInput(Unit) { kotlinx.coroutines.awaitCancellation() })
                     }

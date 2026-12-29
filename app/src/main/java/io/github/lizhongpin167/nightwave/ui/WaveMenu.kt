@@ -30,14 +30,18 @@ internal fun MenuArrow(open: Boolean) {
     }
 }
 
-private class Anchor(private val inset: Int) : PopupPositionProvider {
+internal class WaveMenuAnchor(
+    private val inset: Int,
+    private val alignment: Alignment.Horizontal = Alignment.End
+) : PopupPositionProvider {
     var pivot by mutableStateOf(TransformOrigin(1f, 0f))
+        private set
     override fun calculatePosition(anchorBounds: IntRect, windowSize: IntSize, layoutDirection: LayoutDirection,
         popupContentSize: IntSize): IntOffset {
         val a = anchorBounds
         val w = popupContentSize.width
         val h = popupContentSize.height
-        val x = (if (layoutDirection == LayoutDirection.Ltr) a.right - w else a.left)
+        val x = (a.left + alignment.align(w, a.width, layoutDirection))
             .coerceIn(inset, maxOf(inset, windowSize.width - inset - w))
         val above = a.bottom + h + inset > windowSize.height && a.top > windowSize.height - a.bottom
         val y = (if (above) a.top - h else a.bottom).coerceIn(inset, maxOf(inset, windowSize.height - inset - h))
@@ -47,19 +51,24 @@ private class Anchor(private val inset: Int) : PopupPositionProvider {
 }
 
 @Composable
-internal fun WaveMenu(expanded: Boolean, onDismissRequest: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+internal fun WaveMenu(
+    expanded: Boolean, onDismissRequest: () -> Unit,
+    alignment: Alignment.Horizontal = Alignment.End,
+    songActions: Boolean = false,
+    content: @Composable ColumnScope.() -> Unit
+) {
     val visible = remember { MutableTransitionState(false) }
     visible.targetState = expanded
     if (!expanded && visible.isIdle) return
     val timing = LocalNightMotion.current
     val inset = with(LocalDensity.current) { 10.dp.roundToPx() }
-    val anchor = remember(inset) { Anchor(inset) }
+    val anchor = remember(inset, alignment) { WaveMenuAnchor(inset, alignment) }
     val transition = rememberTransition(visible, label="menu")
     val zoom by transition.animateFloat({
         if (!timing.enabled) snap() else if (targetState) timing.travel(NightMotion.MENU)
         else tween(145, easing=FastOutLinearInEasing)
-    }, label="unfold") { if (it) 1f else .89f }
-    val opacity by transition.animateFloat({ timing.transition(if (targetState) 110 else 145) }, label="opacity") {
+    }, label="unfold") { if (it) 1f else if (songActions && !timing.light) .58f else .89f }
+    val opacity by transition.animateFloat({ timing.transition(if (targetState && songActions) 180 else if (targetState) 110 else 145) }, label="opacity") {
         if (it) 1f else 0f
     }
     val scheme = MaterialTheme.colorScheme
@@ -74,7 +83,7 @@ internal fun WaveMenu(expanded: Boolean, onDismissRequest: () -> Unit, content: 
                     transformOrigin = anchor.pivot
                     alpha = opacity
                     scaleX = zoom
-                    scaleY = zoom
+                    scaleY = if (songActions && !timing.light) (zoom * zoom) else zoom
                     this.shape = outline
                     clip = true
                     shadowElevation = if (glass) 0f else 8.dp.toPx()

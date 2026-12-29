@@ -88,18 +88,29 @@ internal data class WaveContour(val radius: Dp, val top: Boolean = true, val bot
 }
 
 /** A single grouped surface without nesting a second list or changing lazy indices. */
-@Composable internal fun SongCell(index: Int, count: Int, modifier: Modifier = Modifier, row: @Composable () -> Unit) {
-    if (LocalMiuix.current) {
+@Composable internal fun SongCell(index: Int, count: Int, modifier: Modifier = Modifier,
+    groupMiuix: Boolean = false, row: @Composable () -> Unit) {
+    val miuix = LocalMiuix.current
+    // Only join contiguous rows. Spaced lists keep their individual Miuix cards.
+    if (miuix && !groupMiuix) {
         Box(modifier) { row() }
         return
     }
     val first = index == 0
     val last = index == count - 1
-    val outline = remember(first, last) {
-        if (first || last) WaveContour(21.dp, first, last) else RectangleShape
+    val outline = remember(first, last, miuix) {
+        when {
+            !first && !last -> RectangleShape
+            !miuix -> WaveContour(21.dp, first, last)
+            else -> {
+                val top = if (first) 18.dp else 0.dp
+                val bottom = if (last) 18.dp else 0.dp
+                RoundedCornerShape(top, top, bottom, bottom)
+            }
+        }
     }
     val scheme = MaterialTheme.colorScheme
-    val fill = if (LocalFlowGlass.current) scheme.surface.copy(alpha = .64f) else scheme.surface
+    val fill = if (!miuix && LocalFlowGlass.current) scheme.surface.copy(alpha = .64f) else scheme.surface
     val edge = if (first || last) Modifier.clip(outline) else Modifier
     Box(modifier.fillMaxWidth().then(edge).background(fill)) {
         Box(Modifier.padding(start = 9.dp, end = 5.dp, top = if (first) 6.dp else 3.dp,

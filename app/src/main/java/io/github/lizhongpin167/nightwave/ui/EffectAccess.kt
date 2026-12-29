@@ -5,7 +5,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.GraphicEq
-import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
@@ -17,6 +16,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.lizhongpin167.nightwave.NightWaveApp
 import io.github.lizhongpin167.nightwave.R
 import io.github.lizhongpin167.nightwave.data.Appearance
+import io.github.lizhongpin167.nightwave.provider.apple.appleEnabled
 import kotlinx.coroutines.launch
 
 @Composable internal fun EffectsEntry() {
@@ -29,7 +29,8 @@ import kotlinx.coroutines.launch
     WaveSheet(close = { open = false }, frost = true, reading = true) {
         Column(Modifier.fillMaxWidth().heightIn(max = 690.dp).padding(horizontal = 18.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(word(R.string.effects_scope), Modifier.weight(1f), fontSize = 13.sp, lineHeight = 19.sp)
+                val scopeText = if (appleEnabled) R.string.effects_scope_with_apple else R.string.effects_scope
+                Text(word(scopeText), Modifier.weight(1f), fontSize = 13.sp, lineHeight = 19.sp)
                 WaveTextButton({ open = false }) { Text(word(R.string.done)) }
             }
             Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {

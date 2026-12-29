@@ -15,6 +15,7 @@ import java.io.File
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 class NightWaveApp : Application() {
+    internal val playbackHandoff = io.github.lizhongpin167.nightwave.playback.PlaybackHandoff()
     internal val qqMusic by lazy { io.github.lizhongpin167.nightwave.provider.qq.QqAccount(secrets) }
     val cloud by lazy { io.github.lizhongpin167.nightwave.cloud.CloudLibrary(this) }
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)

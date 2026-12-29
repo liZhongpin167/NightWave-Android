@@ -17,6 +17,7 @@ import androidx.compose.ui.unit.dp
 import io.github.lizhongpin167.nightwave.data.Appearance
 import io.github.lizhongpin167.nightwave.data.Track
 import io.github.lizhongpin167.nightwave.ui.*
+import io.github.lizhongpin167.nightwave.ui.Text
 import kotlinx.coroutines.*
 
 @Composable
@@ -114,12 +115,12 @@ internal fun AppleLibrary(appearance: Appearance, host: ComponentActivity) {
 
     NightWaveTheme(appearance, art) { accent, prepared, library ->
         PlayerStage(art, expanded && track != null, appearance, state.playing, true,
-            { expanded = false }, prepared) { full, links ->
+            { expanded = false }, prepared, expand = { expanded = true }) { full, links ->
             if (full && track != null) {
                 ExpandedPlayer(track, state, appearance, port, accent, links, expanded, null, null) { expanded = false }
             } else if (!full) LibrarySurface(art, appearance, library) {
                 Column(Modifier.fillMaxSize().safeDrawingPadding()) {
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.fillMaxWidth().then(links.header).padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text("Apple Music", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
                         WaveTextButton(picker) { Text(displayLabel("音源管理")) }
                     }

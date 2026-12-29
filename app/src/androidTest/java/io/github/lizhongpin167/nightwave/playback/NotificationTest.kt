@@ -20,6 +20,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import io.github.lizhongpin167.nightwave.NightWaveApp
 import io.github.lizhongpin167.nightwave.R
 import io.github.lizhongpin167.nightwave.data.Track
+import io.github.lizhongpin167.nightwave.ui.previousTrack
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
@@ -36,7 +37,31 @@ import java.util.concurrent.TimeUnit
 class NotificationTest {
     private val instrument = InstrumentationRegistry.getInstrumentation()
 
-    @Test fun offlineMediaNotification() {
+    @Test fun offlineMediaNotification() = isolatedSession()
+    @Test fun unreadableQueueRecoversOnceAndRespectsPause() = isolatedSession(::verifyQueueRecovery)
+
+    @Test fun previousStillStepsBackLateInTheSong() = isolatedSession { player, track ->
+        // Repeated media IDs are legal. It is the actual queue index that must change.
+        instrument.runOnMainSync {
+            player.repeatMode = androidx.media3.common.Player.REPEAT_MODE_OFF
+            player.shuffleModeEnabled = false
+            player.setMediaItems(listOf(track.mediaItem(), track.mediaItem()), 1, 30_000L)
+            player.prepare()
+            player.play()
+        }
+        fun playingAt(index: Int, minMs: Long): Boolean {
+            var active = false
+            instrument.runOnMainSync {
+                active = player.isPlaying && player.currentMediaItemIndex == index && player.currentPosition >= minMs
+            }
+            return active
+        }
+        await("second queue slot past restart threshold") { playingAt(1, 30_000L) }
+        instrument.runOnMainSync { player.previousTrack() }
+        await("previous selects the first slot, not the start of the second") { playingAt(0, 200L) }
+    }
+
+    private fun isolatedSession(checkQueue: ((MediaController, Track) -> Unit)? = null) {
         assumeTrue(Build.VERSION.SDK_INT == 36 && Build.HARDWARE in listOf("ranchu", "goldfish") &&
             InstrumentationRegistry.getArguments().getString("notificationFixture") == "isolated")
         val app = instrument.targetContext.applicationContext as NightWaveApp
@@ -61,6 +86,10 @@ class NotificationTest {
                     .setApplicationLooper(app.mainLooper).buildAsync()
                 try {
                     val player = future.get(15, TimeUnit.SECONDS)
+                    if (checkQueue != null) {
+                        checkQueue(player, track)
+                        return@use
+                    }
                     instrument.runOnMainSync {
                         player.setMediaItem(track.mediaItem())
                         player.prepare()
@@ -94,7 +123,7 @@ class NotificationTest {
                     instrument.runOnMainSync {
                         if (future.isDone && !future.isCancelled) {
                             runCatching { future.get() }.getOrNull()?.let { player ->
-                                if (player.currentMediaItem?.mediaId == id) {
+                                if (player.currentMediaItem?.mediaId?.startsWith(id) == true) {
                                     player.stop()
                                     player.clearMediaItems()
                                 }
@@ -105,7 +134,10 @@ class NotificationTest {
                 }
             }
         } finally {
-            runBlocking { app.repository.dao.deleteTrack(id) }
+            runBlocking {
+                app.repository.dao.deleteTrack(id)
+                if (checkQueue != null) app.repository.dao.deleteTrack("$id-unavailable")
+            }
             wav.delete()
             cover.delete()
             // Restore only PlaybackService.saveQueue() keys, not unrelated preferences.
@@ -124,8 +156,59 @@ class NotificationTest {
         }
     }
 
-    private fun await(label: String, condition: () -> Boolean) {
-        val end = SystemClock.elapsedRealtime() + 15_000
+    private fun verifyQueueRecovery(player: MediaController, good: Track) {
+        // Both errors originate in TrackDataSource, before any provider I/O. One track
+        // has no row, one has a row but no source, so we can check its history in Room.
+        val app = instrument.targetContext.applicationContext as NightWaveApp
+        val unavailable = Track(good.id + "-unavailable", good.id, path = "missing", title = "Missing source")
+        runBlocking { app.repository.dao.insertCloud(listOf(unavailable)) }
+        val bad = listOf(unavailable.copy(id = good.id + "-absent", sourceId = "qqmusic:fixture").mediaItem(),
+            unavailable.mediaItem())
+        fun until(label: String, test: () -> Boolean) = await(label, timeout = 35_000) {
+            var ok = false
+            instrument.runOnMainSync { ok = test() }
+            ok
+        }
+        instrument.runOnMainSync {
+            player.repeatMode = androidx.media3.common.Player.REPEAT_MODE_ALL
+            player.shuffleModeEnabled = false
+            player.setMediaItems(bad + good.mediaItem())
+            player.prepare()
+            player.play()
+        }
+        until("skip both unreadable entries and actually play the silent WAV") {
+            player.isPlaying && player.currentMediaItem?.mediaId == good.id && player.currentPosition > 150
+        }
+        val queue = app.getSharedPreferences("queue", Context.MODE_PRIVATE)
+        assertEquals(2, queue.getInt("index", -1))
+        assertEquals(good.id, queue.getString("currentId", null))
+        assertEquals(3, org.json.JSONArray(queue.getString("ids", "[]")).length())
+        await("only the audible track reaches recent history") {
+            runBlocking { (app.repository.dao.track(good.id)?.recent ?: 0L) > 0L }
+        }
+        assertEquals(0L, runBlocking { requireNotNull(app.repository.dao.track(unavailable.id)).recent })
+        instrument.runOnMainSync { player.setMediaItems(bad); player.prepare(); player.play() }
+        until("all-bad repeat-all queue must stop at the second item") {
+            player.currentMediaItemIndex == 1 && !player.playWhenReady && player.playerError != null
+        }
+        instrument.runOnMainSync {
+            player.setMediaItems(listOf(bad.first(), good.mediaItem()))
+            player.prepare()
+            player.play()
+            player.pause()
+        }
+        until("paused load must fail without launching the next track") {
+            player.playerError != null && player.currentMediaItemIndex == 0 && !player.playWhenReady
+        }
+        SystemClock.sleep(500)
+        instrument.runOnMainSync {
+            assertEquals(0, player.currentMediaItemIndex)
+            assertEquals(false, player.playWhenReady)
+        }
+    }
+
+    private fun await(label: String, timeout: Long = 15_000, condition: () -> Boolean) {
+        val end = SystemClock.elapsedRealtime() + timeout
         while (!condition()) {
             if (SystemClock.elapsedRealtime() >= end) fail("Timeout: $label")
             SystemClock.sleep(100)

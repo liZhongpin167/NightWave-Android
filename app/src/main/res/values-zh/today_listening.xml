@@ -1,0 +1,10 @@
+<resources>
+    <string name="listening_today">今日听歌</string>
+    <string name="listening_total">累计听歌时长</string>
+    <string name="listening_empty">今天还没听歌</string>
+    <string name="listening_empty_hint">播放一首歌后，这里会显示你实际听了多久。</string>
+    <string name="listening_under_second">&lt;1 秒</string>
+    <string name="listening_untitled">未命名歌曲</string>
+    <string name="listening_unknown_artist">未知歌手</string>
+    <string name="listening_server">服务器</string>
+</resources>

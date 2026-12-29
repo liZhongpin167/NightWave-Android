@@ -75,10 +75,10 @@ private fun String.imageUrl(): String {
 private fun cover(mid: String, type: String): String =
     if (midPattern.matches(mid)) "https://y.gtimg.cn/music/photo_new/" + type + "R300x300M000$mid.jpg" else ""
 
-internal fun qqArtistCard(item: JSONObject): QqCard? {
-    val mid = item.text("singer_mid", "singerMid", "singerMID", "singermid", "mid", "MID")
-    val title = item.text("name", "Name", "singerName", "singer_name", "singername", "title")
-    if (!midPattern.matches(mid) || title.isEmpty()) return null
+internal fun qqArtistCard(item: JSONObject, allowUnnamed: Boolean = false): QqCard? {
+    val mid = item.text("singer_mid", "singerMid", "singerMID", "singermid", "mid", "MID", "SingerMid", "SingerMID", "Mid")
+    val title = item.text("name", "Name", "singerName", "singer_name", "singername", "title", "SingerName")
+    if (!midPattern.matches(mid) || (!allowUnnamed && title.isEmpty())) return null
     val pic = item.text("AvatarUrl", "avatarUrl", "pic", "picUrl", "singerPic").imageUrl()
     return QqCard(mid, title, pic.ifBlank { cover(mid, "T001") },
         numericId = item.number("singer_id", "singerId", "singerID", "id"))
@@ -91,12 +91,12 @@ private fun JSONObject.singerNames(): String = singerList().mapNotNull {
     it.text("name", "singerName", "singer_name", "Name").ifBlank { null }
 }.joinToString(" / ").ifBlank { text("singerName", "singer_name", "singer") }
 
-internal fun qqAlbumCard(item: JSONObject): QqCard? {
-    val mid = item.text("albumMid", "albumMID", "album_mid", "albummid", "mid")
-    val number = item.number("albumID", "albumId", "albumid", "id")
-    val title = item.text("albumName", "albumname", "album_name", "name", "title")
+internal fun qqAlbumCard(item: JSONObject, allowUnnamed: Boolean = false): QqCard? {
+    val mid = item.text("albumMid", "albumMID", "album_mid", "albummid", "mid", "MID", "AlbumMid", "AlbumMID")
+    val number = item.number("albumID", "albumId", "albumid", "id", "album_id", "AlbumId", "AlbumID")
+    val title = item.text("albumName", "albumname", "album_name", "name", "title", "AlbumName", "Name")
     val id = mid.takeIf { midPattern.matches(it) } ?: number.takeIf { it > 0 }?.toString() ?: return null
-    if (title.isEmpty()) return null
+    if (!allowUnnamed && title.isEmpty()) return null
     val pic = item.text("pic", "picUrl", "cover", "coverUrl", "albumPic").imageUrl()
     return QqCard(id, title, pic.ifBlank { cover(mid.ifBlank { item.text("pmid") }, "T002") },
         item.singerNames().ifBlank { item.text("publishDate", "time_public", "release_time") }, number)

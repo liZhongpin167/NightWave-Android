@@ -6,6 +6,8 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import kotlin.math.roundToInt
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -21,13 +23,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.Text
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.painter.BitmapPainter
@@ -49,11 +51,12 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.currentStateAsState
 import androidx.lifecycle.Lifecycle
 
-@Composable fun Cover(value: String, modifier: Modifier = Modifier, alignment: Alignment = Alignment.Center) {
+@Composable fun Cover(value: String, modifier: Modifier = Modifier, alignment: Alignment = Alignment.Center,
+                      error: Painter? = null) {
     val context = LocalContext.current
     val motion = LocalNightMotion.current.decorative
     val request = remember(value, context, motion) { ImageRequest.Builder(context).data(value.takeIf { it.isNotBlank() }).crossfade(motion).build() }
-    AsyncImage(model = request,
+    AsyncImage(model = request, error = error, fallback = error,
         contentDescription = null, modifier = modifier.background(Color(0xff30364c)),
         alignment = alignment, contentScale = ContentScale.Crop)
 }
@@ -78,11 +81,55 @@ private fun Bitmap.bounded(edge: Int): Bitmap {
     return if (width == w && height == h) this else scale(w, h)
 }
 
+// A returning LazyColumn can rebuild its hero before the loader publishes even a
+// memory hit. Bridge only matching images within the current music UI.
+internal class CoverHandoff<T : Any> {
+    private class Frame<T>(val value: T)
+    // A glass wash must never replace a sharp cover, even at the same size.
+    private data class Key(val url: String, val edge: Int, val blur: Int)
+    private val frames = mutableMapOf<Key, MutableList<Frame<T>>>()
+
+    fun read(url: String, edge: Int, blur: Int = 0): T? = frames[Key(url, edge, blur)]?.lastOrNull()?.value
+
+    fun hold(url: String, edge: Int, value: T, blur: Int = 0): () -> Unit {
+        val key = Key(url, edge, blur)
+        val frame = Frame(value)
+        val owners = frames.getOrPut(key) { mutableListOf() }
+        owners.add(frame)
+        // A stale disposal must not remove a newer owner, even for the same bitmap.
+        return { if (owners.remove(frame) && owners.isEmpty()) frames.remove(key) }
+    }
+}
+
+internal val LocalCoverHandoff = staticCompositionLocalOf<CoverHandoff<Bitmap>?> { null }
+internal val LocalCoverScope = staticCompositionLocalOf<kotlinx.coroutines.CoroutineScope?> { null }
+
 @Composable
-private fun rememberMaster(cover: String, context: Context, edge: Int): State<Bitmap?> = key(cover, context, edge) {
-    produceState<Bitmap?>(null) {
+internal fun transitionFrame(
+    url: String, edge: Int, decoded: State<Bitmap?>, blur: Int = 0
+): State<Bitmap?> {
+    val frames = LocalCoverHandoff.current ?: return decoded
+    val scope = LocalCoverScope.current ?: return decoded
+    if (url.isBlank()) return decoded
+    val ready = decoded.value?.takeUnless { it.isRecycled }
+        ?: frames.read(url, edge, blur)?.takeUnless { it.isRecycled }
+    DisposableEffect(frames, url, edge, blur, ready) {
+        val release = ready?.let { frames.hold(url, edge, it, blur) }
+        onDispose {
+            // The scope belongs to the host, not the page being removed.
+            if (release != null) scope.launch { delay(750); release() }
+        }
+    }
+    return key(url, edge, blur) { rememberUpdatedState(ready) }
+}
+
+@Composable
+internal fun rememberMaster(
+    cover: String, context: Context, edge: Int, failed: MutableState<Boolean>? = null
+): State<Bitmap?> = key(cover, context, edge) {
+    val decoded = produceState<Bitmap?>(null) {
         if (cover.isBlank()) return@produceState
-        val upgrade = artworkUpgrade(cover)
+        val upgrade = if (edge <= 96) null else artworkUpgrade(cover)
         for (url in upgrade?.alternatives.orEmpty() + cover) {
             val request = ImageRequest.Builder(context).data(url).size(edge)
                 .scale(coil.size.Scale.FIT).precision(Precision.INEXACT).allowHardware(false)
@@ -91,10 +138,12 @@ private fun rememberMaster(cover: String, context: Context, edge: Int): State<Bi
             val bitmap = withContext(Dispatchers.Default) { result.drawable.toBitmap().bounded(edge) }
             if (url == cover || upgrade?.improves(bitmap.width, bitmap.height) == true) {
                 value = bitmap
-                break
+                return@produceState
             }
         }
+        failed?.value = true
     }
+    transitionFrame(cover, edge, decoded)
 }
 
 @Composable
@@ -121,7 +170,7 @@ internal fun rememberPlayerArt(cover: String?): Painter {
     }
     Box(Modifier.fillMaxWidth().heightIn(max = 360.dp).aspectRatio(1.24f)) {
         // Fade only the top edge into the same sky as the status bar and title.
-        Image(rememberPlayerArt(image), null, Modifier.matchParentSize().coverTravel(origin).graphicsLayer {
+        Image(rememberPlayerArt(image), null, Modifier.matchParentSize().coverTravel(origin, shape = RectangleShape).graphicsLayer {
             compositingStrategy=androidx.compose.ui.graphics.CompositingStrategy.Offscreen
         }.drawWithCache {
             val mask=Brush.verticalGradient(0f to Color.Transparent, .22f to Color.Black)

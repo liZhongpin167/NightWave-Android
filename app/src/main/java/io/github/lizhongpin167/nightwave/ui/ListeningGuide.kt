@@ -19,6 +19,8 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.*
 import io.github.lizhongpin167.nightwave.R
+import io.github.lizhongpin167.nightwave.provider.MusicSource
+import io.github.lizhongpin167.nightwave.provider.pickerIcon
 
 internal enum class ListeningMode(val label:String) {
     LOCAL("我的音乐"), ONLINE("在线听歌");
@@ -33,7 +35,7 @@ internal val LocalModePicker=staticCompositionLocalOf<()->Unit> { {} }
     ListeningMode.entries.forEach { mode->
         val local=mode==ListeningMode.LOCAL
         ListeningCard(mode.label,if(local)"听本地音乐，或连接您的服务器" else "发现好歌，重温您的收藏",
-            if(local) R.drawable.voyage_vinyl else R.drawable.voyage_cloud,
+            if(local) MusicSource.LOCAL.pickerIcon else R.drawable.voyage_cloud,
             choice==mode,light,motion,drillDown){select(mode)}
     }
 }
@@ -55,6 +57,8 @@ internal val LocalModePicker=staticCompositionLocalOf<()->Unit> { {} }
             if (image == R.drawable.spotify_icon) {
                 // The supplied mark includes transparent padding and its own corner mask.
                 Image(painterResource(image),null,Modifier.requiredSize(iconSize * (68f/56f)),contentScale=ContentScale.Fit)
+            } else if (image == R.drawable.local_music_mark) {
+                Image(painterResource(image), null, Modifier.fillMaxSize())
             } else {
                 Image(painterResource(image),null,Modifier.fillMaxSize().clip(RoundedCornerShape(17.dp)),
                     contentScale=ContentScale.Crop)

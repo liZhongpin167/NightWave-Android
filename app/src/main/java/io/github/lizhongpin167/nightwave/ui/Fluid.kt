@@ -40,16 +40,16 @@ internal fun Modifier.fluid(raised: Boolean = true): Modifier = composed {
     if (LocalMiuix.current || LocalSurfacePress.current) this else pressure(raised, null)
 }
 
-internal fun Modifier.surfacePull(shape: Shape): Modifier = composed {
+internal fun Modifier.surfacePull(shape: Shape, allowOverflow: Boolean = false): Modifier = composed {
     if (LocalMiuix.current || LocalSurfacePress.current) this
-    else pressure(false, shape)
+    else pressure(false, shape, allowOverflow)
 }
 
 internal fun elasticPull(delta: Offset, limit: Float): Offset =
     delta * (limit / (limit * 5f + delta.getDistance()).coerceAtLeast(1f))
 
 @Composable
-private fun Modifier.pressure(raised: Boolean, shape: Shape?): Modifier {
+private fun Modifier.pressure(raised: Boolean, shape: Shape?, allowOverflow: Boolean = false): Modifier {
     val timing = LocalNightMotion.current
     val motion = timing.decorative
     var pressed by remember { mutableStateOf(false) }
@@ -94,18 +94,20 @@ private fun Modifier.pressure(raised: Boolean, shape: Shape?): Modifier {
         scaleX = 1f + lift * (if (raised) .055f else .009f)
         scaleY = scaleX
     }
-    return moving.then(if (shape == null) Modifier else Modifier.clip(shape)).drawWithContent {
+    return moving.then(if (shape == null || allowOverflow) Modifier else Modifier.clip(shape)).drawWithContent {
         drawContent()
         if (depth > 0f && timing.enabled) {
             val radius = if (shape != null) 104.dp.toPx() else minOf(76.dp.toPx(), size.minDimension * 1.12f)
             val light = Brush.radialGradient(listOf(Color.White.copy(alpha = (if (motion) .19f else .075f) * depth),
                 Color.White.copy(alpha = .06f * depth), Color.Transparent), point, radius.coerceAtLeast(1f))
-            drawRoundRect(light, cornerRadius = CornerRadius(if (raised) size.minDimension / 2 else 0f))
-            if (shape != null && motion) {
+            val rim = if (motion || allowOverflow) shape?.createOutline(size, layoutDirection, this) else null
+            if (allowOverflow && rim != null) drawOutline(rim, light)
+            else drawRoundRect(light, cornerRadius = CornerRadius(if (raised) size.minDimension / 2 else 0f))
+            if (rim != null && motion) {
                 // A narrow highlight follows the finger on the rim, not across the text.
                 val border = Brush.radialGradient(listOf(Color.White.copy(alpha = .54f * depth.coerceIn(0f, 1f)),
                     Color.Transparent), point, radius * 1.4f)
-                drawOutline(shape.createOutline(size, layoutDirection, this), border, style = Stroke(3.dp.toPx()))
+                drawOutline(rim, border, style = Stroke(3.dp.toPx()))
             }
         }
     }

@@ -21,6 +21,23 @@ import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.sync.withLock
 import java.io.File
 
+/** Media3 time range, never used to estimate bytes stored on disk. */
+internal data class PlaybackBuffer(val track: String, val untilMs: Long)
+
+// "Previous track" is a queue step even late in the song. Media3's generic
+// seekToPrevious() restarts it after the threshold; keep that fallback at the head.
+internal fun Player.previousTrack() {
+    if (isCommandAvailable(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM) && hasPreviousMediaItem())
+        seekToPreviousMediaItem()
+    else if (isCommandAvailable(Player.COMMAND_SEEK_TO_PREVIOUS)) seekToPrevious()
+}
+
+internal fun playbackFailureLabel(hasError: Boolean, playRequested: Boolean, source: String?): String = when {
+    !hasError || playRequested -> ""
+    source?.startsWith("qqmusic:") == true -> "QQ 音乐暂时无法播放这首歌，请检查账号权益或网络"
+    else -> "音频无法读取，请检查来源或编码"
+}
+
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 class PlayerModel(application: Application) : AndroidViewModel(application), PlayerPort {
     val app = application as NightWaveApp
@@ -51,6 +68,14 @@ class PlayerModel(application: Application) : AndroidViewModel(application), Pla
     override val actions = PlayerActions(lyrics = true, favorite = { favorite(it) }, mode = ::cycleMode)
     override val state = MutableStateFlow(Playing())
     override val position = MutableStateFlow(0L)
+    internal val playbackBuffer = MutableStateFlow<PlaybackBuffer?>(null)
+
+    private fun updateClock(player: Player) {
+        position.value = player.currentPosition.coerceAtLeast(0L)
+        val id = player.currentMediaItem?.mediaId
+        val until = player.bufferedPosition
+        playbackBuffer.value = if (!id.isNullOrEmpty() && until > 0L) PlaybackBuffer(id, until) else null
+    }
     val message = MutableStateFlow("")
     val confirmation = MutableStateFlow<Pair<Source, String>?>(null)
     val ftpsConfirmation = MutableStateFlow<Pair<Source, FtpsCertificateConfirmation>?>(null)
@@ -61,8 +86,8 @@ class PlayerModel(application: Application) : AndroidViewModel(application), Pla
         private set
     private var future: com.google.common.util.concurrent.ListenableFuture<MediaController>? = null
 
-    // Detach playback separately: switching sources must not cancel a scan or a download.
-    internal fun attachPlayback() {
+    // This model belongs to the activity, not the visible library page.
+    private fun attachPlayback() {
         if (future != null) return
         val request = MediaController.Builder(app,
             SessionToken(app, ComponentName(app, PlaybackService::class.java))).buildAsync()
@@ -72,7 +97,6 @@ class PlayerModel(application: Application) : AndroidViewModel(application), Pla
             runCatching { controller = request.get() }.onSuccess {
                 controller?.addListener(object : Player.Listener {
                     override fun onEvents(player: Player, events: Player.Events) { update() }
-                    override fun onPlayerError(error: PlaybackException) { if(!failedOnline()) message.value = "这首歌暂时无法播放，请检查连接、文件或编码"; update() }
                 }); update()
             }.onFailure { message.value = "播放器服务连接失败，请重开应用" }
         }, ContextCompat.getMainExecutor(app))
@@ -86,35 +110,24 @@ class PlayerModel(application: Application) : AndroidViewModel(application), Pla
     }
     val alternate = MutableStateFlow<Track?>(null)
     private var pendingQueue: Job? = null
-    private fun failedOnline(): Boolean {
-        val failed = tracks.value?.find { it.id == controller?.currentMediaItem?.mediaId } ?: return false
-        if (failed.sourceId.startsWith("qqmusic:")) {
-            message.value = "QQ 音乐暂时无法播放这首歌，请检查账号权益或网络"
-            return true
-        }
-        if (!failed.cloud) return false
-        val matches = tracks.value.orEmpty().filter {
-            !it.cloud && it.title.equals(failed.title,true) && failed.artist.isNotBlank() &&
-                it.artist.equals(failed.artist,true) && (it.duration<=0 || failed.duration<=0 ||
-                    kotlin.math.abs(it.duration-failed.duration)<3000) &&
-                (it.downloadPath.isNotBlank() || sources.value.any { source -> source.id==it.sourceId })
-        }
-        val match = matches.minByOrNull { t -> if(t.downloadPath.isNotBlank() ||
-            sources.value.any { it.id==t.sourceId && it.kind=="LOCAL" }) 0 else 1 }
-        if(match==null) alternate.value=failed else {
-            message.value="在线来源不可用，已切换到曲库同名歌曲"
-            replaceFailed(match)
-        }
-        return true
-    }
+    // Enqueuing "play next" is not a playback request. A pause should cancel a late
+    // asynchronous start, but leave a separately requested queue edit alone.
+    private var pendingInsert: Job? = null
     fun replaceFailed(track:Track) {
         val player=controller ?: return
-        val old=player.currentMediaItem?.mediaId ?: return
+        val old=alternate.value?.id ?: return
+        val index = player.currentMediaItemIndex
+        val revision = app.playbackHandoff.spotifyRequestRevision
         alternate.value=null
-        action {
+        pendingQueue?.cancel()
+        pendingInsert?.cancel()
+        pendingQueue = action {
             if(track.cloud) repo.dao.insertCloud(listOf(track))
-            withContext(Dispatchers.Main) { if(player.currentMediaItem?.mediaId==old) {
-                player.replaceMediaItem(player.currentMediaItemIndex,track.mediaItem())
+            withContext(Dispatchers.Main) { if(player === controller && player.currentMediaItemIndex == index &&
+                player.currentMediaItem?.mediaId == old && player.playerError != null && !player.playWhenReady &&
+                revision == app.playbackHandoff.spotifyRequestRevision) {
+                app.playbackHandoff.requestLibrary()
+                player.replaceMediaItem(index,track.mediaItem())
                 player.prepare()
                 player.play()
             } }
@@ -133,10 +146,10 @@ class PlayerModel(application: Application) : AndroidViewModel(application), Pla
         attachPlayback()
         viewModelScope.launch {
             combine(state, position.subscriptionCount) { snapshot, observers ->
-                snapshot.playing && observers > 0
+                (snapshot.playing || snapshot.buffering) && observers > 0
             }.distinctUntilChanged().collectLatest { running ->
                 while (running && isActive) {
-                    position.value = controller?.currentPosition?.coerceAtLeast(0) ?: break
+                    updateClock(controller ?: break)
                     delay(250)
                 }
             }
@@ -324,13 +337,22 @@ class PlayerModel(application: Application) : AndroidViewModel(application), Pla
     fun play(track: Track, collection: List<Track>, fromAlbum: Boolean = false) {
         val player = controller ?: return
         if (track.sourceId in changingSources) return
-        val available = if (changingSources.isEmpty()) collection else collection.filterNot { it.sourceId in changingSources }
-        val queue = available.ifEmpty { listOf(track) }
-        val index = queue.indexOfFirst { it === track }.takeIf { it >= 0 }
-            ?: queue.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
+        val qq = track.sourceId.startsWith("qqmusic:")
+        val available = collection.filter {
+            it.sourceId !in changingSources &&
+                (if (qq) it.sourceId == track.sourceId else !it.sourceId.startsWith("qqmusic:"))
+        }
+        val found = available.indexOfFirst { it === track }.takeIf { it >= 0 }
+            ?: available.indexOfFirst { it.id == track.id }
+        val queue = if (found < 0) listOf(track) else available
+        val index = found.coerceAtLeast(0)
         alternate.value=null
         pendingQueue?.cancel()
+        pendingInsert?.cancel()
+        val revision = app.playbackHandoff.spotifyRequestRevision
         fun start() {
+            if (revision != app.playbackHandoff.spotifyRequestRevision) return
+            app.playbackHandoff.requestLibrary()
             player.setMediaItems(queue.map { it.mediaItem(fromAlbum = fromAlbum) }, index, 0L)
             player.prepare(); player.play()
         }
@@ -363,10 +385,10 @@ class PlayerModel(application: Application) : AndroidViewModel(application), Pla
             return
         }
         if (anchor == track.id) { message.value = "正在播放这首歌"; return }
-        if (pendingQueue?.isActive == true || changingSources.contains(track.sourceId) ||
+        if (pendingQueue?.isActive == true || pendingInsert?.isActive == true || changingSources.contains(track.sourceId) ||
             anchor.startsWith("qqmusic:") != qq || (qq && !app.qqMusic.owns(track.sourceId))) return failed()
         val timeline = player.currentTimeline
-        pendingQueue = action {
+        pendingInsert = action {
             if (qq || track.cloud) repo.dao.insertCloud(listOf(track))
             withContext(Dispatchers.Main) {
                 if (player !== controller || player.currentMediaItemIndex != at ||
@@ -394,6 +416,7 @@ class PlayerModel(application: Application) : AndroidViewModel(application), Pla
     }
     internal fun disconnectQq() {
         pendingQueue?.cancel()
+        pendingInsert?.cancel()
         controller?.let { player ->
             if (player.currentMediaItem?.mediaId?.startsWith("qqmusic:") == true) {
                 player.stop()
@@ -401,18 +424,11 @@ class PlayerModel(application: Application) : AndroidViewModel(application), Pla
             }
         }
     }
-    fun pauseForOnline() {
-        pendingQueue?.cancel()
-        // Retire the local session notification before handing control to Orbit.
-        // stop retains the queue and position; toggle prepares an idle player.
-        controller?.apply { pause(); stop() }
-        releasePlayback()
-        state.value = Playing()
-        position.value = 0L
-    }
     override fun toggle() {
+        pendingQueue?.cancel()
         val player = controller ?: return
         when {
+            player.playWhenReady && player.playerError != null -> player.pause()
             player.playbackState == Player.STATE_IDLE -> {
                 player.prepare()
                 player.play()
@@ -425,9 +441,9 @@ class PlayerModel(application: Application) : AndroidViewModel(application), Pla
             else -> player.play()
         }
     }
-    override fun seek(value: Long) { controller?.seekTo(value.coerceAtLeast(0)) }
-    override fun next() { controller?.seekToNextMediaItem() }
-    override fun previous() { controller?.seekToPrevious() }
+    override fun seek(value: Long) { pendingQueue?.cancel(); controller?.seekTo(value.coerceAtLeast(0)) }
+    override fun next() { pendingQueue?.cancel(); controller?.seekToNextMediaItem() }
+    override fun previous() { pendingQueue?.cancel(); controller?.previousTrack() }
     fun cycleMode() {
         controller?.let { p ->
             when {
@@ -516,15 +532,25 @@ class PlayerModel(application: Application) : AndroidViewModel(application), Pla
     }
     private fun update() {
         val p = controller ?: return
-        position.value = p.currentPosition.coerceAtLeast(0)
-        state.value = Playing(p.currentMediaItem?.mediaId.orEmpty(), p.isPlaying,
-            p.duration.coerceAtLeast(0), p.playbackState == Player.STATE_BUFFERING, p.shuffleModeEnabled, p.repeatMode,
-            if(p.playerError != null) "音频无法读取，请检查来源或编码" else "",
+        updateClock(p)
+        val item = p.currentMediaItem
+        val id = item?.mediaId.orEmpty()
+        val recovering = p.playerError != null && p.playWhenReady
+        // The service owns automatic retries. Offer a manual plugin choice only at the end,
+        // and don't stack a snackbar over the inline terminal error for every failed track.
+        val error = playbackFailureLabel(p.playerError != null, p.playWhenReady, item.librarySource)
+        if (error.isEmpty()) alternate.value = null
+        else if (state.value.id != id || state.value.error.isEmpty())
+            alternate.value = tracks.value?.find { it.id == id && it.cloud }
+        state.value = Playing(id, p.isPlaying,
+            p.duration.coerceAtLeast(0), p.playbackState == Player.STATE_BUFFERING || recovering,
+            p.shuffleModeEnabled, p.repeatMode, error,
             playRequested = p.playWhenReady && p.playbackState != Player.STATE_ENDED &&
-                p.playbackState != Player.STATE_IDLE,
+                (p.playbackState != Player.STATE_IDLE || recovering),
             canToggle = p.isCommandAvailable(Player.COMMAND_PLAY_PAUSE),
             canNext = p.isCommandAvailable(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM),
-            canPrevious = p.isCommandAvailable(Player.COMMAND_SEEK_TO_PREVIOUS),
+            canPrevious = p.isCommandAvailable(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM) ||
+                p.isCommandAvailable(Player.COMMAND_SEEK_TO_PREVIOUS),
             canSeek = p.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM))
     }
     override fun onCleared() { releasePlayback(); super.onCleared() }

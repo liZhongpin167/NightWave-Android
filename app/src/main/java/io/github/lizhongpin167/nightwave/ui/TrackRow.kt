@@ -20,20 +20,24 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.lizhongpin167.nightwave.cloud.cloud
 import io.github.lizhongpin167.nightwave.data.*
-import kotlinx.coroutines.Dispatchers
+import io.github.lizhongpin167.nightwave.orbit.coverTravel
+import io.github.lizhongpin167.nightwave.provider.qq.QQ_PREFIX
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.withContext
 
-@Composable internal fun TrackRow(track: Track, model: PlayerModel, play: ()->Unit, addPlaylist: (() -> Unit)? = null, list: Playlist?=null, offline: Boolean = false) {
-    val sources by model.sources.collectAsStateWithLifecycle()
-    val task by remember(model, track.id) {
+// QQ Music manages its own library. A local file, download or favourite is not a substitute.
+internal val Track.providerManaged get() = sourceId.startsWith(QQ_PREFIX)
+
+@Composable internal fun TrackRow(track: Track, model: PlayerModel, play: ()->Unit, addPlaylist: (() -> Unit)? = null,
+    list: Playlist?=null, offline: Boolean = false, openArtist: ((String) -> Unit)? = null,
+    albumTravelKey: String? = null, swipeNext: Boolean = true) {
+    val managed = track.providerManaged
+    val source = if (managed) null else model.sources.collectAsStateWithLifecycle().value.firstOrNull { it.id == track.sourceId }
+    val task = if (managed) null else remember(model, track.id) {
         model.downloads.map { tasks -> tasks.firstOrNull { it.trackId == track.id } }.distinctUntilChanged()
-    }.collectAsStateWithLifecycle(initialValue = null)
-    val source = sources.firstOrNull { it.id == track.sourceId }
+    }.collectAsStateWithLifecycle(initialValue = null).value
     val inferred = remember(track) {
-        if (MetadataCache.known(track.artist)) null else MetadataCache.filenameTags(track)
+        if (managed || MetadataCache.known(track.artist)) null else MetadataCache.filenameTags(track)
     }
     val filenameTitle = inferred?.second?.takeIf {
         track.title == track.fileName.substringBeforeLast('.') || track.title == track.path.substringAfterLast('/').substringBeforeLast('.')
@@ -49,17 +53,23 @@ import kotlinx.coroutines.withContext
     }
     val touch = LocalTouch.current
     var downloadInQq by remember(track.id) { mutableStateOf(false) }
-    var menu by remember { mutableStateOf(false) };var info by remember {mutableStateOf(false)}
+    var menu by remember(track.id) { mutableStateOf(false) };var info by remember(track.id) {mutableStateOf(false)}
     var askOrder by remember(track.id) { mutableStateOf(false) }
+    val requestNext = {
+        val state = model.state.value
+        if (state.shuffle || state.repeat == androidx.media3.common.Player.REPEAT_MODE_ONE) askOrder = true
+        else model.playNext(track)
+    }
     val shape = RoundedCornerShape(18.dp)
+    QueueSwipe(managed && swipeNext, remove = null, next = requestNext, leftNextId = track.id) {
     Row(Modifier.fillMaxWidth().surfacePull(shape).clip(shape).background(if(LocalMiuix.current) MaterialTheme.colorScheme.surface else Color.Transparent).clickable(interactionSource=null, indication=null) { touch.play(); play() }.padding(horizontal=4.dp,vertical=4.dp),verticalAlignment=Alignment.CenterVertically) {
         SurfaceContent {
-        Cover(track.cover,Modifier.size(46.dp).clip(RoundedCornerShape(12.dp)))
+        Cover(track.cover,Modifier.size(46.dp).coverTravel(albumTravelKey))
         Column(Modifier.weight(1f).padding(horizontal=12.dp)) {
             Text(displayTitle,fontSize=14.sp,maxLines=1,overflow=TextOverflow.Ellipsis,fontWeight=FontWeight.Medium)
-            Text(subtitle + if(track.cloud) " · "+track.metadataKey else if(track.downloadPath.isNotBlank()) displayLabel(" · 已下载") else "",maxLines=1,overflow=TextOverflow.Ellipsis,fontSize=12.sp,color=MaterialTheme.colorScheme.onBackground.copy(alpha=.55f))
-            if (!offline && task != null && task?.state != "complete") {
-                val download = task!!
+            Text(subtitle + if(track.cloud) " · "+track.metadataKey else if(!managed && track.downloadPath.isNotBlank()) displayLabel(" · 已下载") else "",maxLines=1,overflow=TextOverflow.Ellipsis,fontSize=12.sp,color=MaterialTheme.colorScheme.onBackground.copy(alpha=.55f))
+            if (!offline && task != null && task.state != "complete") {
+                val download = task
                 if (download.state == "failed" || download.state == "paused") {
                     WaveTextButton(onClick = { model.download(track) }, contentPadding = PaddingValues(horizontal = 4.dp)) {
                         Text(if (download.state == "failed") displayLabel("下载失败 · 重试") else displayLabel("下载已暂停 · 继续"), fontSize = 12.sp)
@@ -81,16 +91,20 @@ import kotlinx.coroutines.withContext
             PlayingMark(playing.playing,MaterialTheme.colorScheme.primary)
         Box {
             WaveIconButton(onClick={menu=true}, quiet=true){Icon(Icons.Default.MoreVert,displayLabel("歌曲操作"))}
-            WaveMenu(expanded=menu,onDismissRequest={menu=false}) {
+            WaveMenu(expanded=menu,onDismissRequest={menu=false},songActions=true) {
                 MenuChoice({ Text(word(R.string.queue_play_next)) }, {
                     menu = false
-                    val state = model.state.value
-                    if (state.shuffle || state.repeat == androidx.media3.common.Player.REPEAT_MODE_ONE) askOrder = true
-                    else model.playNext(track)
+                    requestNext()
                 }, icon = WaveIcons.SkipNext)
-                LocalQqHub.current?.Menu(track) { menu = false }
-                if (!track.sourceId.startsWith("qqmusic:")) MenuChoice(text={Text(if(track.favorite)displayLabel("取消收藏") else displayLabel("收藏歌曲"))},onClick={model.favorite(track);menu=false}, icon=WaveIcons.FavoriteBorder)
-                if (track.sourceId.startsWith("qqmusic:")) MenuChoice(
+                if (track.sourceId.startsWith(QQ_PREFIX)) LocalQqHub.current?.Menu(track, albumTravelKey) { menu = false }
+                if (openArtist != null && !managed && MetadataCache.known(track.artist)) {
+                    MenuChoice({ Text(word(R.string.q4_artist)) }, {
+                        menu = false
+                        openArtist(track.artist)
+                    }, icon = Icons.Default.Person)
+                }
+                if (!managed) MenuChoice(text={Text(if(track.favorite)displayLabel("取消收藏") else displayLabel("收藏歌曲"))},onClick={model.favorite(track);menu=false}, icon=WaveIcons.FavoriteBorder)
+                if (track.sourceId.startsWith(QQ_PREFIX)) MenuChoice(
                     text = { Text(word(R.string.q7_download)) },
                     onClick = { menu = false; downloadInQq = true }, icon = WaveIcons.Download)
                 MenuChoice(text={Text(word(R.string.song_metadata))},onClick={info=true;menu=false}, icon=WaveIcons.Album)
@@ -101,14 +115,17 @@ import kotlinx.coroutines.withContext
                         menu = false
                     })
                 }
-                if (offline) MenuChoice(text = { Text(word(R.string.offline_copy)) },
-                    onClick = { model.removeDownload(track); menu = false })
-                else if (!track.sourceId.startsWith("qqmusic:") && !track.cloud && task?.state !in setOf("queued", "running", "paused", "failed")) MenuChoice(text={Text(word(R.string.download_song))},onClick={model.download(track);menu=false}, icon=WaveIcons.Download)
-                if (!track.cloud && addPlaylist != null) MenuChoice(text={Text(word(R.string.add_to_playlist))},onClick={addPlaylist();menu=false}, icon=WaveIcons.LibraryMusic)
-                if(list!=null && !list.syncedList) MenuChoice(text={Text(word(R.string.remove_track))},onClick={model.action { model.repo.playlistTrack(list,track,false) };menu=false})
+                if (!managed) {
+                    if (offline) MenuChoice(text = { Text(word(R.string.offline_copy)) },
+                        onClick = { model.removeDownload(track); menu = false })
+                    else if (!track.cloud && task?.state !in setOf("queued", "running", "paused", "failed")) MenuChoice(text={Text(word(R.string.download_song))},onClick={model.download(track);menu=false}, icon=WaveIcons.Download)
+                    if (!track.cloud && addPlaylist != null) MenuChoice(text={Text(word(R.string.add_to_playlist))},onClick={addPlaylist();menu=false}, icon=WaveIcons.LibraryMusic)
+                    if(list!=null && !list.syncedList) MenuChoice(text={Text(word(R.string.remove_track))},onClick={model.action { model.repo.playlistTrack(list,track,false) };menu=false})
+                }
             }
         }
         }
+    }
     }
     if (askOrder) VoyageDialog({ askOrder = false }, { Text(word(R.string.queue_play_next)) },
         { Text(word(R.string.queue_order_confirm)) },
@@ -119,9 +136,9 @@ import kotlinx.coroutines.withContext
 }
 
 @Composable private fun SongInfo(track: Track, source: Source?, model: PlayerModel, close: ()->Unit) {
-    val qq = track.sourceId.startsWith("qqmusic:")
+    val managed = track.providerManaged
     val cachedBytes by produceState(0L, track.id, track.size, track.modified) {
-        if (qq) return@produceState
+        if (managed) return@produceState
         value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             runCatching { model.app.cachedTrackBytes(track) }
                 .getOrDefault(0L)
@@ -131,7 +148,7 @@ import kotlinx.coroutines.withContext
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal=24.dp,vertical=12.dp),verticalArrangement=Arrangement.spacedBy(14.dp)) {
             Text(word(R.string.song_metadata),fontSize=24.sp,fontWeight=FontWeight.Bold)
             fun size(bytes: Long) = if(bytes>0) "%.2f MB".format(bytes/1048576.0) else "尚未读取"
-            val rows = if (qq) listOf("歌曲" to track.title, "歌手" to track.artist, "专辑" to track.album,
+            val rows = if (managed) listOf("歌曲" to track.title, "歌手" to track.artist, "专辑" to track.album,
                 "歌曲来源" to word(R.string.qq_title), "时长" to clock(track.duration))
                 .filterNot { it.second.isBlank() }
             else listOf("歌曲" to track.title,"歌手" to track.artist,"专辑" to track.album,
@@ -150,7 +167,7 @@ import kotlinx.coroutines.withContext
                 "离线副本" to if(track.downloadPath.isNotBlank()) "已保存在手机" else "未下载")
             rows.forEach {(name,value)->Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(18.dp)) {
                 Text(displayLabel(name),Modifier.width(80.dp),fontSize=13.sp,color=MaterialTheme.colorScheme.onBackground.copy(alpha=.55f))
-                Text(if(name in setOf("本机音频","离线副本","连接类型","文件大小","码率","采样率","格式") || (name=="文件名" && track.cloud) || (name=="歌曲来源" && source==null && !track.cloud && !qq)) displayLabel(value) else value,Modifier.weight(1f),fontSize=13.sp)
+                Text(if(name in setOf("本机音频","离线副本","连接类型","文件大小","码率","采样率","格式") || (name=="文件名" && track.cloud) || (name=="歌曲来源" && source==null && !track.cloud && !managed)) displayLabel(value) else value,Modifier.weight(1f),fontSize=13.sp)
             }}
             WaveTextButton(onClick=close,modifier=Modifier.fillMaxWidth().padding(bottom=18.dp)){Text(word(R.string.close_action))}
         }

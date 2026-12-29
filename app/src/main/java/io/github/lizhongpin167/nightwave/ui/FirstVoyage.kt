@@ -174,20 +174,38 @@ internal enum class FirstStop(val source: MusicSource, val title: String, val de
             focus.clearFocus()
             if (step == Stage.Welcome) close() else step=parent
         }
-        BackHandler(preview && step==Stage.Welcome) { close() }
-        val pages = backTransition(step,parent,!saving,back)
-        Box(Modifier.fillMaxSize().touchLight(motion,glow)) {
+        val welcomeBack = dismissBack(preview && step == Stage.Welcome, close) {
+            // The real destination has already been revealed by the edge swipe.
+            exitMotion(false)
+            close()
+        }
+        var edge by remember { mutableFloatStateOf(0f) }
+        val pages = backTransition(step,parent,!saving,back) { edge = it }
+        LaunchedEffect(pages.currentState, pages.targetState) {
+            if (pages.currentState == pages.targetState) edge = 0f
+        }
+        val sliding = edge != 0f && pages.currentState != pages.targetState && motion
+        val travelMs = LocalNightMotion.current.duration(NightMotion.PAGE)
+        Box(Modifier.fillMaxSize().then(welcomeBack).touchLight(motion,glow)) {
             // Hit-test the whole backdrop, including when motion is disabled.
             val backdrop = Modifier.matchParentSize().pointerInput(Unit) { kotlinx.coroutines.awaitCancellation() }
             if (LocalFlowGlass.current) NightSky(backdrop, scheme.primary)
             else Spacer(backdrop.background(scheme.background))
             pages.AnimatedContent(Modifier.safeDrawingPadding().fillMaxSize(),transitionSpec={
+                if (edge != 0f && motion) return@AnimatedContent predictivePagePop(edge, travelMs)
                 val sign = if (targetState>initialState) 1 else -1
                 if (!motion) return@AnimatedContent EnterTransition.None togetherWith ExitTransition.None
                 val enter = fadeIn(tween(260,80)) + slideInHorizontally(tween(380)) { sign*it/9 }
                 val exit = fadeOut(tween(145)) + slideOutHorizontally(tween(300)) { -sign*it/10 }
                 (enter togetherWith exit).using(null)
             }) { shown ->
+                val slide = if (sliding) {
+                    val hidden = transition.animateFloat({ tween(travelMs, easing = LinearEasing) }, label = "intro back") {
+                        if (it == EnterExitState.Visible) 0f else 1f
+                    }
+                    Modifier.predictivePageDepth(shown == pages.targetState, edge) { hidden.value }
+                } else Modifier
+                Box(Modifier.fillMaxSize().then(slide).pageInput(!sliding && step == shown)) {
                 if (shown==Stage.Welcome) {
                     WelcomeSky(preview,glow,motion,{ if(step==shown) step=Stage.Language },close)
                 } else if (shown==Stage.Language) {
@@ -207,7 +225,7 @@ internal enum class FirstStop(val source: MusicSource, val title: String, val de
                             stop=FirstStop.entries.first { it.server == kind }
                             step=Stage.Style
                         }
-                    }) { choose ->
+                    }, activePage = shown == step && !saving) { choose ->
                         VoyageStep(shown,"",mode,stop,"",glow,back,{}) {
                             ServerChoices(stop.server,glow,choose=choose)
                         }
@@ -249,7 +267,8 @@ internal enum class FirstStop(val source: MusicSource, val title: String, val de
                                     }
                                     val local = mode == ListeningMode.LOCAL
                                     val server = item == FirstStop.SERVER
-                                    ListeningCard(item.title,detail,item.cover,stop==item || server && stop.server!=null,glow,motion,local) {
+                                    ListeningCard(item.title, detail, item.cover, stop == item || server && stop.server != null,
+                                        glow, motion, drillDown = local, compact = !local) {
                                         if (shown == step) {
                                             if (server) step=Stage.Servers
                                             else {
@@ -276,6 +295,7 @@ internal enum class FirstStop(val source: MusicSource, val title: String, val de
                                 if (failed) Text(word(R.string.save_error),color=scheme.error)
                             }
                             Stage.Welcome, Stage.Language, Stage.Letter -> Unit
+                        }
                         }
                     }
                 }

@@ -11,6 +11,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.dp
@@ -24,6 +25,15 @@ import java.io.File
 /** Runs real Canvas and pointer code with deterministic synthetic content on a QA device. */
 class PlayerEffectsTest {
     @get:Rule val compose = createComposeRule()
+
+    // The accessibility assertions below are in Chinese. Do not depend on the host device locale.
+    private val chinese by lazy {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext
+        val config = android.content.res.Configuration(app.resources.configuration).apply {
+            setLocale(java.util.Locale.forLanguageTag(Language.ZH.tag))
+        }
+        UiLanguage(Language.ZH, Language.ZH, app.createConfigurationContext(config).resources) {}
+    }
 
     @Test fun reviewSoftGlowIteration() {
         compose.mainClock.autoAdvance = false
@@ -54,7 +64,7 @@ class PlayerEffectsTest {
         var clicks = 0
         val motion = mutableStateOf(true)
         compose.setContent {
-            CompositionLocalProvider(LocalNightMotion provides rememberNightMotion(motion.value)) {
+            CompositionLocalProvider(LocalLanguage provides chinese, LocalNightMotion provides rememberNightMotion(motion.value)) {
                 Box(Modifier.fillMaxSize().background(Color(0xff18232b)), contentAlignment = Alignment.Center) {
                     InteractiveArtwork(motion.value, { clicks++ }, "切换歌词", Modifier.size(280.dp)) {
                         Box(Modifier.fillMaxSize().background(Color(0xffeeb84b)))
@@ -93,7 +103,7 @@ class PlayerEffectsTest {
         var seeks = 0
         var target = -1L
         compose.setContent {
-            CompositionLocalProvider(LocalNightMotion provides rememberNightMotion(true)) {
+            CompositionLocalProvider(LocalLanguage provides chinese, LocalNightMotion provides rememberNightMotion(true)) {
                 MaterialTheme(colorScheme = darkColorScheme()) {
                     Box(Modifier.fillMaxSize().background(Color(0xff17212b)), contentAlignment = Alignment.Center) {
                         GlowSeekBar(position.value, 100_000, false,
@@ -251,10 +261,133 @@ class PlayerEffectsTest {
         assertTrue("Mist stays translucent", (0 until bitmap.width).maxOf { alpha(it, center) } in 60..120)
     }
 
+    @Test fun bufferingPreservesPlayedPositionAndShowsOnlyTheKnownBufferedRange() {
+        compose.mainClock.autoAdvance = false
+        val buffering = mutableStateOf(false)
+        val duration = mutableLongStateOf(100000L)
+        var seeks = 0
+        compose.setContent {
+            CompositionLocalProvider(LocalLanguage provides chinese, LocalNightMotion provides NightMotion(true)) {
+                MaterialTheme(colorScheme = darkColorScheme()) {
+                    Box(Modifier.fillMaxSize().background(Color(0xff17212b)), contentAlignment = Alignment.Center) {
+                        GlowSeekBar(25_000L, duration.longValue, false, { seeks++ }, Color(0xff65c6ec),
+                            Modifier.width(300.dp), buffering = buffering.value, buffered = 60_000L)
+                    }
+                }
+            }
+        }
+        val bar = compose.onNodeWithContentDescription("歌曲进度")
+        compose.mainClock.advanceTimeBy(320)
+        fun colourAt(percent: Int): Int {
+            val bmp = bar.captureToImage().asAndroidBitmap()
+            return bmp.getPixel(bmp.width * percent / 100, bmp.height / 2)
+        }
+        val actual = colourAt(20)
+        val ahead = colourAt(45)
+        assertNotEquals(ahead, colourAt(85))
+        assertNotEquals(actual, ahead)
+        compose.runOnIdle { buffering.value = true }
+        repeat(4) {
+            compose.mainClock.advanceTimeBy(370)
+            assertEquals("Buffering must not rewind the displayed time", actual, colourAt(20))
+            assertTrue("Not yet played", android.graphics.Color.red(colourAt(45)) < 180)
+        }
+        compose.runOnIdle { duration.longValue = 0L }
+        compose.mainClock.advanceTimeBy(32)
+        bar.performTouchInput { click(center) }
+        compose.runOnIdle { assertEquals("Unknown duration cannot seek to 1ms", 0, seeks) }
+    }
+
+    @Test fun bufferedTintHasNoSecondCapOnFullRailOrDock() {
+        compose.mainClock.autoAdvance = false
+        val position = mutableLongStateOf(42_000L)
+        val buffered = mutableLongStateOf(0L)
+        val tags = listOf("full", "rail", "dock")
+        compose.setContent {
+            CompositionLocalProvider(LocalLanguage provides chinese, LocalNightMotion provides NightMotion(true)) {
+                MaterialTheme(colorScheme = darkColorScheme()) {
+                    val accent = Color(0xff68eed1)
+                    Box(Modifier.fillMaxSize().background(Color(0xff17212b)), contentAlignment = Alignment.Center) {
+                        Column {
+                            GlowSeekBar(position.longValue, 358_000L, false, {}, accent,
+                                Modifier.width(300.dp).testTag("full"), buffered = buffered.longValue)
+                            GlowSeekBar(position.longValue, 358_000L, false, {}, accent,
+                                Modifier.width(180.dp).testTag("rail"), compact = true, buffered = buffered.longValue)
+                            DockGlowProgress(position, 358_000L, false, accent,
+                                Modifier.width(260.dp).height(12.dp).testTag("dock"), buffered.longValue)
+                        }
+                    }
+                }
+            }
+        }
+        fun pixels(tag: String): IntArray {
+            val bmp = compose.onNodeWithTag(tag).captureToImage().asAndroidBitmap()
+            return IntArray(bmp.width) { android.graphics.Color.green(bmp.getPixel(it, bmp.height / 2)) }
+        }
+        compose.mainClock.advanceTimeBy(64)
+        val original = tags.associateWith { pixels(it) }
+        compose.runOnIdle { buffered.longValue = 134_000L }
+        compose.mainClock.advanceTimeBy(300)
+        for (tag in tags) {
+            val before = original.getValue(tag)
+            val now = pixels(tag)
+            fun change(x: Int) = kotlin.math.abs(now[x] - before[x])
+            val peak = change(now.size * 18 / 100)
+            assertTrue("$tag should show real buffer, not a second played bar: $peak", peak in 5..35)
+            assertTrue("$tag must not recolor the played cap", (0 until now.size * 11 / 100).all { change(it) <= 2 })
+            assertTrue("$tag should already be fading before 134 s", change(now.size * 33 / 100) < peak / 2)
+            val edge = (now.size * 30 / 100 until now.size * 42 / 100)
+                .maxOf { kotlin.math.abs(now[it] - now[it + 1]) }
+            assertTrue("$tag has a hard buffer edge: $edge", edge <= 5)
+            assertTrue("$tag painted beyond the renderer buffer", change(now.size / 2) <= 2)
+        }
+        compose.runOnIdle { buffered.longValue = 60_000L }
+        compose.mainClock.advanceTimeBy(32)
+        for (tag in tags) {
+            val now = pixels(tag)
+            val x = now.size / 5
+            assertTrue("$tag retained a stale buffer after retreat",
+                kotlin.math.abs(now[x] - original.getValue(tag)[x]) <= 2)
+        }
+    }
+
+    @Test fun qualityFeedbackStaysInTheCapsuleButItsWholeTargetClicks() {
+        compose.mainClock.autoAdvance = false
+        var taps = 0
+        compose.setContent {
+            CompositionLocalProvider(LocalLanguage provides chinese, LocalNightMotion provides NightMotion(true)) {
+                MaterialTheme(colorScheme = darkColorScheme()) {
+                    Box(Modifier.fillMaxSize().background(Color(0xff17212b)), contentAlignment = Alignment.Center) {
+                        QqQualityBadge("SD", Modifier.testTag("badge")) { taps++ }
+                    }
+                }
+            }
+        }
+        compose.mainClock.advanceTimeBy(64)
+        val badge = compose.onNodeWithTag("badge").assertHasClickAction()
+        val bounds = badge.fetchSemanticsNode().boundsInRoot
+        val min = with(compose.density) { 48.dp.toPx() } - 1f
+        assertTrue(bounds.width >= min && bounds.height >= min)
+        val rest = badge.captureToImage().asAndroidBitmap()
+        val background = rest.getPixel(0, 0)
+        badge.performTouchInput { down(center.copy(y = height * .12f)) }
+        compose.mainClock.advanceTimeBy(180)
+        val held = badge.captureToImage().asAndroidBitmap()
+        assertFalse("The compact badge should still acknowledge pressure", rest.sameAs(held))
+        val widths = (0 until held.height).map { y ->
+            (0 until held.width).count { x -> held.getPixel(x, y) != background }
+        }
+        val painted = widths.filter { it > 0 }
+        assertTrue("Feedback filled the rectangular touch target", painted.size < held.height * .75f)
+        assertTrue("Quality capsule should have curved ends", painted.isNotEmpty() && painted.first() < painted.max())
+        badge.performTouchInput { up() }
+        compose.runOnIdle { assertEquals(1, taps) }
+    }
+
     @Test fun normalPlaybackGlowStaysProportionalToTheThinCore() {
         compose.mainClock.autoAdvance = false
         compose.setContent {
-            CompositionLocalProvider(LocalNightMotion provides rememberNightMotion(true)) {
+            CompositionLocalProvider(LocalLanguage provides chinese, LocalNightMotion provides rememberNightMotion(true)) {
                 MaterialTheme(colorScheme = darkColorScheme()) {
                     Box(Modifier.fillMaxSize().background(Color(0xff17212b)), contentAlignment = Alignment.Center) {
                         GlowSeekBar(50_000, 100_000, true, seek = {}, accent = Color(0xff65c6ec),

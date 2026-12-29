@@ -1,5 +1,6 @@
 package io.github.lizhongpin167.nightwave.provider.qq
 
+import com.lladlam.melox.core.music.model.MusicPlaylistSummary
 import io.github.lizhongpin167.nightwave.data.Track
 import io.github.lizhongpin167.nightwave.data.trackId
 import kotlinx.coroutines.*
@@ -10,25 +11,44 @@ import java.nio.file.StandardCopyOption.*
 /** Ordered occurrences, not a set. Only publish a durable snapshot after the last page. */
 internal class QqPlaylistCache(private val root: File, private val now: () -> Long = System::currentTimeMillis) {
     private data class Key(val owner: String, val list: String)
-    private data class Snapshot(val saved: Long, val expected: Int?, val rows: List<Track>)
+    private data class Snapshot(val saved: Long, val expected: Int?, val rows: List<Track>, val checkedLikes: Boolean)
     private val memory = LinkedHashMap<Key, Snapshot>(8, .75f, true)
     private val diskLock = Any()
     private var invalidated = Long.MIN_VALUE
+    private var revision = 0L
 
     // Called on the main dispatcher. An explicit catalog refresh revalidates on next open.
-    fun invalidate() { invalidated = now() }
+    fun invalidate() { invalidated = now(); revision++ }
     private fun keep(key: Key, entry: Snapshot) {
         memory[key] = entry
         while (memory.size > 8 || memory.values.sumOf { it.rows.size } > 24_000)
             memory.remove(memory.keys.first())
     }
 
+    suspend fun load(owner: String, list: MusicPlaylistSummary, retry: Boolean,
+                     show: (List<Track>) -> Unit, fetch: suspend ((List<Track>) -> Unit) -> Unit) =
+        load(Key(owner, list.id.value), list.trackCount, retry, list.dirId == 201, show, fetch)
+
     suspend fun load(owner: String, list: String, expected: Int?, retry: Boolean,
-                     show: (List<Track>) -> Unit, fetch: suspend ((List<Track>) -> Unit) -> Unit) {
-        val key = Key(owner, list)
-        val cached = memory[key] ?: withContext(Dispatchers.IO) {
+                     show: (List<Track>) -> Unit, fetch: suspend ((List<Track>) -> Unit) -> Unit) =
+        load(Key(owner, list), expected, retry, false, show, fetch)
+
+    private suspend fun load(key: Key, expected: Int?, retry: Boolean, strict: Boolean,
+                             show: (List<Track>) -> Unit, fetch: suspend ((List<Track>) -> Unit) -> Unit) {
+        val started = revision
+        fun checkRevision() {
+            // A read begun before a confirmed change must not put the old membership back.
+            if (strict && revision != started) throw IOException("QQ likes changed during read")
+        }
+        val memoryEntry = memory[key]
+        val entry = memoryEntry ?: withContext(Dispatchers.IO) {
             synchronized(diskLock) { read(key) }
-        }?.also { keep(key, it) }
+        }
+        checkRevision()
+        if (memoryEntry == null && entry != null) keep(key, entry)
+        // v2 predates strict pagination. Even a matching catalog estimate cannot prove
+        // that an old or ordinary playlist read reached the end of the liked collection.
+        val cached = entry?.takeIf { !strict || (it.checkedLikes && it.saved > invalidated) }
         if (cached != null) {
             show(cached.rows)
             if (!retry && cached.expected == expected && cached.saved > invalidated &&
@@ -36,21 +56,26 @@ internal class QqPlaylistCache(private val root: File, private val now: () -> Lo
         }
         var last: List<Track>? = null
         fetch { rows ->
+            checkRevision()
             last = rows
-            if (cached == null) show(rows)
+            if (cached == null || (strict && rows.size > cached.rows.size)) show(rows)
         }
         currentCoroutineContext().ensureActive()
+        checkRevision()
         val rows = last ?: throw IOException("Missing playlist response")
-        if (rows.isEmpty() && (expected ?: 0) > 0) throw IOException("Incomplete playlist")
+        // A validated empty liked collection can follow removal of the last song before
+        // the cached directory count catches up. Ordinary playlists retain their guard.
+        if (!strict && rows.isEmpty() && (expected ?: 0) > 0) throw IOException("Incomplete playlist")
         if (cached != null) show(rows)
-        val entry = Snapshot(now(), expected, rows)
-        keep(key, entry)
+        val fresh = Snapshot(now(), expected, rows, checkedLikes = strict)
+        keep(key, fresh)
         withContext(Dispatchers.IO) {
             synchronized(diskLock) {
                 ensureActive()
-                try { save(key, entry) } catch (_: IOException) { /* Cache is optional. */ }
+                try { save(key, fresh) } catch (_: IOException) { /* Cache is optional. */ }
             }
         }
+        checkRevision()
     }
 
     suspend fun forget(owner: String) {
@@ -72,7 +97,7 @@ internal class QqPlaylistCache(private val root: File, private val now: () -> Lo
         return try {
             DataInputStream(source.inputStream().buffered()).use { input ->
                 val version = input.readInt()
-                if (version !in 1..2) return null
+                if (version !in 1..3) return null
                 val saved = input.readLong()
                 val count = input.readInt().takeIf { it >= 0 }
                 val size = input.readInt()
@@ -86,7 +111,7 @@ internal class QqPlaylistCache(private val root: File, private val now: () -> Lo
                 }
                 if (input.read() != -1) return null
                 // Build 103 lacks artist and album references. Show it immediately, then revalidate.
-                Snapshot(if (version == 1) Long.MIN_VALUE else saved, count, rows)
+                Snapshot(if (version == 1) Long.MIN_VALUE else saved, count, rows, checkedLikes = version == 3)
             }
         } catch (_: IOException) { null }
     }
@@ -99,7 +124,7 @@ internal class QqPlaylistCache(private val root: File, private val now: () -> Lo
         val tmp = File.createTempFile("snapshot", ".tmp", dir)
         try {
             DataOutputStream(tmp.outputStream().buffered()).use { out ->
-                out.writeInt(2)
+                out.writeInt(if (entry.checkedLikes) 3 else 2)
                 out.writeLong(entry.saved)
                 out.writeInt(entry.expected ?: -1)
                 out.writeInt(entry.rows.size)

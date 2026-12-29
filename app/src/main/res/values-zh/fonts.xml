@@ -1,0 +1,19 @@
+<resources>
+    <string name="font_display">显示字体</string>
+    <string name="font_preview">夜航 · NightWave  23:08</string>
+    <string name="font_chinese">中文字体</string>
+    <string name="font_english">英文字体</string>
+    <string name="font_default">夜航默认</string>
+    <string name="font_system">系统无衬线</string>
+    <string name="font_serif">系统衬线</string>
+    <string name="font_mono">等宽字体</string>
+    <string name="font_local">本地字体</string>
+    <string name="font_import">导入 TTF 或 OTF…</string>
+    <string name="font_hint">中文和英文字体可以分别设置。</string>
+    <string name="font_reset">重置字体</string>
+    <string name="font_reset_confirm">恢复中英文默认字体，并移除夜航保存的字体副本？原始文件会保留。</string>
+    <string name="font_picker_failed">无法打开文件选择器。</string>
+    <string name="font_import_failed">导入失败，请选择可读取且不超过 32 MB 的 TTF 或 OTF 文件。原字体已保留。</string>
+    <string name="font_save_failed">字体设置保存失败，请重试。</string>
+    <string name="font_unavailable">本地字体已失效，暂用默认字体。请重新导入。</string>
+</resources>

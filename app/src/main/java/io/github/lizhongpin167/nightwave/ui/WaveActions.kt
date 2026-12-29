@@ -29,7 +29,7 @@ import androidx.compose.ui.semantics.semantics
 // Material draws its 40dp button / 32dp chip inside the touch target. The glass skin
 // spans that full target, so fill its contour here and leave the inner surface clear.
 @Composable private fun Modifier.glassSelection(shape: Shape, selected: Boolean, fill: Color) = when {
-    selected && isLightGlass() -> background(Color.White, shape)
+    selected && isLightGlass() -> background(MaterialTheme.colorScheme.surface, shape)
         .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = .16f), shape)
     fill.alpha > 0f -> background(fill, shape)
     else -> this

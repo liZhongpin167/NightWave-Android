@@ -235,7 +235,7 @@
   "取消授权请求": "Cancel authorization",
   "取消收藏": "Remove from Favorites",
   "取消收藏歌单？": "Remove from your library?",
-  "只填写 Client ID，不要填写 Client Secret。": "Enter only the Client ID, never the Client Secret.",
+  "只填写 Client ID。": "Enter only your Client ID.",
   "只读": "Read-only",
   "只重试失败歌曲": "Retry Failed Songs",
   "只需填写飞牛 IP:端口，不要填写音乐目录": "Enter only the FN Music host and port, without a music folder",

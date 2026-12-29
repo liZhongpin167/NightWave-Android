@@ -133,7 +133,7 @@
     <string name="theme">Theme</string>
     <string name="prism">Prismatic Glass</string>
     <string name="black">Black</string>
-    <string name="white">White</string>
+    <string name="white">Soft white</string>
     <string name="accent">Accent Color</string>
     <string name="auto">Auto</string>
     <string name="motion">Interface motion</string>
@@ -323,8 +323,8 @@
     <string name="tasks">Download Tasks</string>
     <string name="clear_lyrics">Keep lyrics and controls sharp</string>
     <string name="background_shared">Shared by Home, Library and Manage. Now Playing has its own settings.</string>
-    <string name="cache_usage">Used: %1$.1f MB</string>
-    <string name="cache_small">Used: less than 0.1 MB</string>
+    <string name="cache_usage">Cached: %1$.1f MB</string>
+    <string name="cache_small">Cached: &lt;0.1 MB</string>
     <string name="cache_reading">Checking cache…</string>
     <string name="cache_unavailable">Cache size unavailable</string>
     <string name="cache_clear_now">Clear cache now</string>
@@ -387,9 +387,12 @@
     <string name="s_select_cover">Choose Cover</string>
     <string name="service_current">Current service</string>
     <string name="service_local">Device and servers</string>
-    <string name="service_spotify">Playlists and favorites</string>
+    <string name="service_spotify">Connect to your Spotify library</string>
     <string name="service_apple">Your Apple Music library</string>
-    <string name="service_help">Manage local music and servers in My Music.</string>
+    <string name="service_local_intro">Play your library</string>
+    <string name="service_help">Add or switch sources in Music Service.</string>
+    <string name="service_spotify_help">Play your Spotify playlists, liked songs, and saved albums.</string>
+    <string name="service_qq_help">Play your liked songs and the playlists you created in QQ Music.</string>
     <string name="service_switch_to">Switch to %1$s</string>
     <string name="service_open_in">Open in %1$s</string>
     <string name="spotify_guide">How to get a Client ID</string>
@@ -401,7 +404,7 @@
     <string name="spotify_guide_note">In development mode, the app owner and streaming account need Premium.</string>
     <string name="qq_title">QQ Music</string>
     <string name="qq_intro">Sign in for your playlists and favorites</string>
-    <string name="qq_short">Liked songs and playlists</string>
+    <string name="qq_short">Connect to your QQ Music library</string>
     <string name="qq_voyage_methods">Phone number, QQ or WeChat QR code</string>
     <string name="qq_voyage_later">Sign in later</string>
     <string name="qq_voyage_preview">On first launch, sign in by phone or scan with QQ or WeChat. This preview keeps your current account.</string>
@@ -431,7 +434,8 @@
     <string name="qq_filter">Search this playlist</string>
     <string name="qq_no_songs">No tracks found</string>
     <string name="qq_logout">Sign out of QQ Music</string>
-    <string name="qq_logout_detail">This stops QQ Music playback and removes local access and track metadata. Your online library stays unchanged.</string>
+    <string name="qq_logout_title">Are you sure?</string>
+    <string name="qq_logout_detail">This stops QQ Music playback and removes local access and cached track metadata for this account.</string>
     <string name="qq_vip">QQ Music VIP</string>
     <string name="qq_super">Super VIP</string>
     <string name="qq_standard">No active membership reported</string>
@@ -512,7 +516,8 @@
     <string name="qq_missing_session">The response did not include a usable sign-in session. Try a QR code.</string>
     <string name="qq_restore_error">NightWave couldn’t save the sign-in on this device.</string>
     <string name="qq_auth_error">Sign-in could not be completed. Try a QR code.</string>
-    <string name="effects_scope">Local files, music servers and QQ Music share these settings. Spotify and Apple Music control their own audio.</string>
+    <string name="effects_scope">These settings apply to local music, music servers and QQ Music. Spotify manages its own audio effects.</string>
+    <string name="effects_scope_with_apple">These settings apply to local music, music servers and QQ Music. Spotify and Apple Music manage their own audio effects.</string>
     <string name="up_current">Installed</string>
     <string name="up_saved_downloads">Verified. You can also open the APK in Downloads.</string>
     <string name="up_install">Install update</string>

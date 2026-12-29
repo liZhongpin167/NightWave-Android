@@ -25,6 +25,19 @@ import coil.compose.AsyncImagePainter
 /** The mini bar is measured in root pixels, never guessed from the display size.
  * Clip the destination only. Artwork and labels already travel in the host overlay. */
 internal class TideWindow(private val progress: State<Float>) {
+    private val headerReveal = .78f
+    // The two header rows share space, never pixels. The browser leaves first;
+    // only reveal the player controls after the expanding mask has cleared them.
+    val browserHeader = Modifier.graphicsLayer {
+        val departing = motionBand(progress.value, 0f, .58f)
+        translationY = -42.dp.toPx() * departing
+        alpha = 1f - departing
+    }
+    val playerHeader = Modifier.graphicsLayer {
+        val arriving = motionBand(progress.value, headerReveal, 1f)
+        translationY = 18.dp.toPx() * (1f - arriving)
+        alpha = arriving
+    }
     private var mini by mutableStateOf<Rect?>(null)
     private var origin by mutableStateOf(Offset.Zero)
     val anchor = Modifier.onGloballyPositioned {
@@ -35,7 +48,7 @@ internal class TideWindow(private val progress: State<Float>) {
         val path = Path()
         val radius = 24.dp.toPx()
         onDrawWithContent {
-            val t = progress.value.coerceIn(0f, 1f)
+            val t = (progress.value / headerReveal).coerceIn(0f, 1f)
             val start = mini?.translate(-origin)
             if (start == null || t >= 1f || !start.overlaps(end)) drawContent()
             else if (t > 0f) {
@@ -110,10 +123,15 @@ internal fun TideSleeve(art: Painter, source: String?, modifier: Modifier, trave
         if (ready && source == lastSource) last = decoded
     }
     // Read the latest painter when a new source finishes loading, not when the request starts.
-    LaunchedEffect(source, ready, travelling) {
+    val failed = art is AsyncImagePainter && art.state is AsyncImagePainter.State.Error
+    LaunchedEffect(source, ready, travelling, failed) {
         previous = null
         if (!ready) {
-            if (art is AsyncImagePainter && art.state is AsyncImagePainter.State.Error) last = null
+            // A newly requested full-size bitmap commonly arrives a few frames later.
+            // Match TideBackdrop's grace period; never keep stale art after a failed load.
+            if (!failed && !travelling && last != null) delay(450)
+            last = null
+            lastSource = null
             return@LaunchedEffect
         }
         val old = last
@@ -128,7 +146,7 @@ internal fun TideSleeve(art: Painter, source: String?, modifier: Modifier, trave
         }
     }
     Box(surface) {
-        val from = previous ?: last.takeIf { source != lastSource && ready && !travelling }
+        val from = previous ?: last.takeIf { (!ready || source != lastSource) && !failed && !travelling }
         if (from != null) Image(from, null, Modifier.matchParentSize(), contentScale = ContentScale.Crop)
         // Keep the live painter attached so Coil can start and finish loading.
         Image(art, null, Modifier.matchParentSize().graphicsLayer {

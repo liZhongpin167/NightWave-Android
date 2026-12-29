@@ -7,6 +7,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.test.platform.app.InstrumentationRegistry
 import io.github.lizhongpin167.nightwave.data.Appearance
 import io.github.lizhongpin167.nightwave.provider.MusicSource
+import io.github.lizhongpin167.nightwave.provider.SourceCenter
 import io.github.lizhongpin167.nightwave.ui.*
 import java.util.Locale
 import org.junit.Rule

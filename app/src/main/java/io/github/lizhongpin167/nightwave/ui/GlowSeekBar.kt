@@ -8,30 +8,39 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.*
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Paint
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.dp
 import kotlin.math.sqrt
 
 /** No second clock or gesture handler in the dock; taps belong to the player. */
 @Composable internal fun DockGlowProgress(
-    position: State<Long>, duration: Long, moving: Boolean, accent: Color, modifier: Modifier
+    position: State<Long>, duration: Long, moving: Boolean, accent: Color, modifier: Modifier,
+    buffered: Long = 0L, spill: Boolean = true
 ) {
     GlowSeekBar(position.value, duration, moving, {}, accent, modifier,
-        canSeek = false, compact = true, dock = true)
+        canSeek = false, compact = true, dock = true, buffered = buffered, spill = spill)
 }
 
 internal fun progressFraction(position: Long, duration: Long): Float =
@@ -61,15 +70,22 @@ internal class ScrubTravel(start: Float, private val width: Float, private val s
     buffering: Boolean = false,
     canSeek: Boolean = true,
     compact: Boolean = false,
-    dock: Boolean = false
+    dock: Boolean = false,
+    buffered: Long = 0L,
+    spill: Boolean = false
 ) {
     val total = duration.coerceAtLeast(1)
+    val interactive = canSeek && duration > 0
     val fraction = progressFraction(position, duration)
     var drag by remember { mutableStateOf<Float?>(null) }
     val timing = LocalNightMotion.current
+    // A discontinuity is not slow playback: skip interpolation for a rewind or a seek.
+    val previous = remember(duration) { longArrayOf(position) }
+    val step = position - previous[0]
+    SideEffect { previous[0] = position }
     // A snap animation still updates *after* composition. Never draw its old frame
     // at finger-up; start a fresh clock animation only after seek acknowledgement.
-    val smooth = if (!compact && timing.enabled && moving && drag == null) {
+    val smooth = if (!compact && timing.enabled && moving && drag == null && step in 0L..1000L) {
         animateFloatAsState(fraction, tween(250, easing = LinearEasing), label = "progress")
     } else null
     val thickness by animateFloatAsState(if (dock) 3f else if (drag == null) 4f else 7f,
@@ -78,7 +94,7 @@ internal class ScrubTravel(start: Float, private val width: Float, private val s
     val track = if (dock) MaterialTheme.colorScheme.onSurface.copy(alpha = .17f) else if (light) Color(0xffccd2d8) else Color(0xff4e5861)
     val tip = Color.White
     val loading = buffering && drag == null
-    val active = timing.enabled && (loading || moving || drag != null)
+    val active = timing.decorative && (loading || moving || drag != null)
     val tailEnergy = animateFloatAsState(if (active) 1f else 0f,
         timing.transition(if (active) 90 else 300), label = "comet decay")
     val tailLength = animateFloatAsState(if (drag != null) 85f else if (compact) 36f else 55f,
@@ -86,6 +102,10 @@ internal class ScrubTravel(start: Float, private val width: Float, private val s
     // The persistent sidebar follows the existing playback clock. Don't keep the whole
     // library drawing at display refresh rate just to move the highlight a few pixels.
     val clockDriven = compact && moving && !loading && drag == null
+    val known = if (buffered > position && drag == null) progressFraction(buffered, duration) else 0f
+    val ready = if (known > 0f && !compact && timing.enabled) {
+        animateFloatAsState(known, timing.transition(190), label = "buffered media")
+    } else null
     val phase = if (active && !clockDriven) {
         val transition = rememberInfiniteTransition(label = "comet flow")
         transition.animateFloat(0f, 1f,
@@ -102,14 +122,57 @@ internal class ScrubTravel(start: Float, private val width: Float, private val s
     val latestPreview by rememberUpdatedState(onPreview)
     val positionLabel=displayLabel("歌曲进度")
     val loadingLabel=displayLabel("正在加载")
+    val lens = if (dock && spill && timing.decorative) {
+        val pressure = LocalDockPressure.current
+        remember(pressure, accent) { DockSeekLight(pressure, accent) }
+    } else null
     Canvas(modifier.fillMaxWidth().height(44.dp)
+        .then(if (lens == null) Modifier else Modifier.onGloballyPositioned { lens.origin = it.positionInWindow() })
+        .drawWithCache {
+            // One continuous track, not a second capped bar from zero. Allow the tint to
+            // grow smoothly but never keep it beyond a retreating renderer buffer.
+            val from = size.width * fraction
+            val until = size.width * minOf(known, ready?.value ?: known)
+            val span = until - from
+            val wash = if (span > 1f) {
+                val strength = when { dock -> .09f; light -> .16f; else -> .14f }
+                val tint = accent.copy(alpha = strength * (span / 16.dp.toPx()).coerceAtMost(1f))
+                    .compositeOver(track)
+                val crest = (6.dp.toPx() / span).coerceIn(.04f, .24f)
+                Brush.horizontalGradient(
+                    0f to track, crest to tint, .46f to lerp(tint, track, .35f),
+                    .82f to lerp(tint, track, .91f), 1f to track,
+                    startX = from, endX = until
+                )
+            } else null
+            val base = wash ?: SolidColor(track)
+            val played = if (lens != null) Brush.horizontalGradient(listOf(accent, tip),
+                endX = (from * .9f).coerceAtLeast(1f)) else null
+            val stroke = if (lens != null) Stroke(3.dp.toPx(), cap = StrokeCap.Round) else null
+            // Pressure, like the comet clock, should invalidate drawing only.
+            onDrawWithContent {
+                val h = thickness.coerceAtLeast(3f).dp.toPx()
+                val top = Offset(0f, (size.height - h) / 2f)
+                val strip = Size(size.width, h)
+                val radius = CornerRadius(h / 2f)
+                if (lens != null && played != null && stroke != null) {
+                    val energy = tailEnergy.value
+                    lens.spill(this, from, energy)
+                    if (lens.refract(this, from, stroke, base, played) { raisedY ->
+                        drawPlume(glow, from, raisedY, h, tailLength.value, energy)
+                    }) return@onDrawWithContent
+                }
+                drawRoundRect(base, top, strip, radius)
+                drawContent()
+            }
+        }
         .semantics {
             contentDescription=positionLabel
             progressBarRangeInfo=ProgressBarRangeInfo(drag ?: fraction,0f..1f)
             stateDescription = if (buffering) loadingLabel else positionLabel
-            if (canSeek) setProgress { value -> touch.play(); latestSeek((value.coerceIn(0f,1f)*total).toLong());true }
+            if (interactive) setProgress { value -> touch.play(); latestSeek((value.coerceIn(0f,1f)*total).toLong());true }
         }
-        .then(if (!canSeek) Modifier else Modifier.pointerInput(total, touch) {
+        .then(if (!interactive) Modifier else Modifier.pointerInput(total, touch) {
             awaitEachGesture {
                 val down = awaitFirstDown()
                 val width = size.width.toFloat().coerceAtLeast(1f)
@@ -122,9 +185,22 @@ internal class ScrubTravel(start: Float, private val width: Float, private val s
                 try {
                     preview(down.position.x)
                     val travel = ScrubTravel(down.position.x, width, 1.dp.toPx())
+                    var scrubbing = false
                     while (true) {
                         val change = awaitPointerEvent().changes.singleOrNull() ?: break
                         if (change.id != down.id || change.isConsumed) break
+                        // A vertical pull starting on the seek strip is neither a tap
+                        // nor a seek. Once horizontal, allow the finger to drift.
+                        if (!scrubbing) {
+                            val offset = change.position - down.position
+                            val dx = kotlin.math.abs(offset.x)
+                            val dy = kotlin.math.abs(offset.y)
+                            if (dy > viewConfiguration.touchSlop && dy > dx) {
+                                change.consume()
+                                break
+                            }
+                            scrubbing = dx > viewConfiguration.touchSlop
+                        }
                         val target = preview(change.position.x)
                         change.consume()
                         if (!change.pressed) {
@@ -144,26 +220,18 @@ internal class ScrubTravel(start: Float, private val width: Float, private val s
         val height = thickness.coerceAtLeast(3f).dp.toPx()
         val corner = CornerRadius(height / 2)
         val end = size.width * (drag ?: smooth?.value ?: fraction).coerceIn(0f, 1f)
-        drawRoundRect(track, Offset(0f, y - height / 2), Size(size.width, height), corner)
-
         val sweep = if (clockDriven) (position % 3000L) / 3000f else phase.value
-        val head = if (loading) size.width * (if (timing.enabled) sweep else .5f) else end
-        val fade = if (loading && timing.enabled)
-            minOf(sweep / .12f, (1f - sweep) / .16f).coerceIn(0f, 1f) else 1f
-        val energy = if (loading && !timing.enabled) .5f else tailEnergy.value * fade
-        val entrance = ((head - 4.dp.toPx()) / 20.dp.toPx()).coerceIn(0f, 1f)
-        // Keep the tip clear: only the trailing plume emits light.
-        if (energy > .001f && entrance > 0f) {
-            // The light follows the same rounded core, with a longer wake only on its left.
-            val stretch = tailLength.value / 52f
-            val heightScale = height / 4.dp.toPx()
-            translate(left = head - 96.dp.toPx() * stretch, top = y - 22.dp.toPx() * heightScale) {
-                scale(scaleX = 100.dp.toPx() * stretch / glow.width,
-                    scaleY = 44.dp.toPx() * heightScale / glow.height, pivot = Offset.Zero) {
-                    drawImage(glow, alpha = energy * entrance)
-                }
-            }
+        val head = end
+        val remaining = (if (known > 0f) known * size.width else size.width) - head
+        if (loading && active && remaining > 1f) {
+            val band = minOf(32.dp.toPx(), remaining / 3f)
+            val mid = head + band + (remaining - 2f * band) * sweep
+            val fade = minOf(sweep / .18f, (1f - sweep) / .18f).coerceIn(0f, 1f)
+            drawRoundRect(Brush.horizontalGradient(listOf(Color.Transparent,
+                accent.copy(alpha = .22f * fade), Color.Transparent), mid - band, mid + band),
+                Offset(head, y - height / 2), Size(remaining, height), corner)
         }
+        drawPlume(glow, head, y, height, tailLength.value, tailEnergy.value, containTail = !dock)
         if (head > 0f) {
             val body = Rect(0f, y - height / 2, head, y + height / 2)
             val radius = height / 2
@@ -172,7 +240,6 @@ internal class ScrubTravel(start: Float, private val width: Float, private val s
             filledPath.addRoundRect(RoundRect(Rect(0f, body.top, size.width, body.bottom), corner))
             // Build a single transparent core. Its cap must not paint gray over the light below.
             clipPath(filledPath) {
-                joinFade.alpha = if (loading) fade else 1f
                 drawContext.canvas.saveLayer(Rect(0f, body.top, size.width, body.bottom), joinFade)
                 if (head >= size.width - .5f) {
                     drawRect(Brush.horizontalGradient(listOf(accent, tip), endX = size.width),
@@ -205,6 +272,25 @@ internal class ScrubTravel(start: Float, private val width: Float, private val s
                         startX = light - band, endX = light + band))
                 }
             }
+        }
+    }
+}
+
+// A refracted strip and the resting strip share a single clock and plume.
+private fun DrawScope.drawPlume(glow: androidx.compose.ui.graphics.ImageBitmap, head: Float, y: Float,
+                               height: Float, length: Float, energy: Float, containTail: Boolean = false) {
+    val entrance = ((head - 4.dp.toPx()) / 20.dp.toPx()).coerceIn(0f, 1f)
+    if (energy <= .001f || entrance <= 0f) return
+    // A short landscape window puts the timeline inside a vertical scroll clip. Grow
+    // the wake from its transparent edge instead of letting that clip cut through it.
+    // The tip remains at the exact seek position. The dock intentionally spills light.
+    val wake = 96.dp.toPx()
+    val stretch = if (containTail) minOf(length / 52f, head / wake) else length / 52f
+    val heightScale = height / 4.dp.toPx()
+    translate(left = head - wake * stretch, top = y - 22.dp.toPx() * heightScale) {
+        scale(scaleX = 100.dp.toPx() * stretch / glow.width,
+            scaleY = 44.dp.toPx() * heightScale / glow.height, pivot = Offset.Zero) {
+            drawImage(glow, alpha = energy * entrance)
         }
     }
 }

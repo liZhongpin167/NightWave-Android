@@ -3,6 +3,9 @@ package io.github.lizhongpin167.nightwave.ui
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
@@ -15,6 +18,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
@@ -43,23 +48,43 @@ private val AudioQualityTier.label: Int get() = when (this) {
     val matches by app.qqMusic.quality.matches.collectAsStateWithLifecycle()
     val match = matches[track.id]
     val tier = match?.matched
-    val colors = MaterialTheme.colorScheme
     var open by rememberSaveable(track.sourceId) { mutableStateOf(false) }
-    val action = word(R.string.qq_quality_label)
     val badge = when (tier) {
         AudioQualityTier.Standard -> "SD"
         AudioQualityTier.High -> "HQ"
         AudioQualityTier.Lossless -> "SQ"
         else -> word(R.string.qq_quality_button)
     }
-    Box(modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).waveClick(action) { open = true },
+    QqQualityBadge(badge, modifier) { open = true }
+    if (open) QqQualitySheet(match) { open = false }
+}
+
+@Composable internal fun QqQualityBadge(badge: String, modifier: Modifier = Modifier, open: () -> Unit) {
+    val touch = LocalTouch.current
+    val interactions = remember { MutableInteractionSource() }
+    val pressed by interactions.collectIsPressedAsState()
+    val timing = LocalNightMotion.current
+    val press = animateFloatAsState(if (pressed) 1f else 0f,
+        timing.transition(if (pressed) NightMotion.PRESS else NightMotion.FAST), label = "quality press")
+    val ink = MaterialTheme.colorScheme.onBackground
+    // waveClick lights up its entire rectangular receiver. Keep the hit box transparent;
+    // only the small capsule inside it owns a visible press state.
+    Box(modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+        .clickable(interactionSource = interactions, indication = null, role = Role.Button,
+            onClickLabel = word(R.string.qq_quality_label)) { touch.play(); open() },
         contentAlignment = Alignment.Center) {
-        Crossfade(badge, animationSpec = LocalNightMotion.current.transition(150), label = "quality badge") {
-            Text(it, color = colors.onBackground.copy(alpha = .88f), maxLines = 1,
+        Crossfade(badge, animationSpec = timing.transition(150), label = "quality badge",
+            modifier = Modifier.graphicsLayer {
+                val scale = if (timing.decorative) 1f - .05f * press.value else 1f
+                scaleX = scale
+                scaleY = scale
+            }.clip(CircleShape).drawBehind {
+                drawRect(ink.copy(alpha = .09f + .12f * press.value))
+            }.padding(horizontal = 9.dp, vertical = 3.dp)) {
+            Text(it, color = ink.copy(alpha = .88f), maxLines = 1,
                 fontWeight = FontWeight.SemiBold, fontSize = 11.sp, lineHeight = 14.sp)
         }
     }
-    if (open) QqQualitySheet(match) { open = false }
 }
 
 @Composable internal fun QqQualitySheet(match: QqQualityMatch? = null, close: () -> Unit) {

@@ -168,7 +168,7 @@ internal fun parseQQMusicPhoneAuthResponse(
     cookies.putCanonical("qqmusic_uin", uin)
     cookies.putCanonical("qm_keyst", musicKey)
     // Optional public profile identifier returned by this login, never a credential fallback.
-    credentialObjects.firstValue("encryptUin", "encrypt_uin").takeIf { it.matches(Regex("[A-Za-z0-9_=-]{1,256}")) }
+    credentialObjects.firstNotNullOfOrNull { collectionIdOf(it) }?.takeIf { it.matches(Regex("[A-Za-z0-9_=-]{1,256}")) }
         ?.let { cookies.putCanonical("euin", it) }
     listOf("token", "refresh_key").forEach { name ->
         credentialObjects.firstValue(name).takeIf(String::isNotBlank)?.let { cookies.putCanonical(name, it) }

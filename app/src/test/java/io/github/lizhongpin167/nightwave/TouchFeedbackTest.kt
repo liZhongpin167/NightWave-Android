@@ -1,6 +1,9 @@
 package io.github.lizhongpin167.nightwave
 
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.mutablePreferencesOf
 import io.github.lizhongpin167.nightwave.data.Appearance
+import io.github.lizhongpin167.nightwave.data.readAppearance
 import io.github.lizhongpin167.nightwave.ui.TouchCue
 import io.github.lizhongpin167.nightwave.ui.TouchFeedback
 import io.github.lizhongpin167.nightwave.ui.sliderMark
@@ -31,19 +34,23 @@ class TouchFeedbackTest {
         assertEquals(listOf(TouchCue.Scrub,TouchCue.Scrub),received)
     }
 
-    @Test fun offByDefaultAndImmediatelySilentWhenDisabled() {
+    @Test fun enabledByDefaultButKeepsAnExplicitOptOut() {
+        val stored = mutablePreferencesOf()
+        assertTrue(Appearance().touchFeedback)
+        assertTrue(stored.readAppearance().touchFeedback)
+        stored[booleanPreferencesKey("touchFeedback")] = false
+        assertFalse(stored.readAppearance().touchFeedback)
+    }
+
+    @Test fun immediatelySilentWhenDisabled() {
         var enabled = Appearance().touchFeedback
-        assertFalse(enabled)
         val calls = mutableListOf<TouchCue>()
         var time = 0L
         val feedback = TouchFeedback({ enabled }, { time }) { calls.add(it) }
-        TouchCue.values().forEach { feedback.play(it) }
-        assertTrue(calls.isEmpty())
-        enabled = true
         feedback.play(TouchCue.Favorite)
         enabled = false
         time = 200
-        feedback.play()
+        TouchCue.values().forEach { feedback.play(it) }
         assertEquals(listOf(TouchCue.Favorite), calls)
     }
 

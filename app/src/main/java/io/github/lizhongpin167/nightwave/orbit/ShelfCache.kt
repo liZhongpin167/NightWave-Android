@@ -84,7 +84,10 @@ internal class ShelfCache(private val dir:File, legacyDir:File=dir,private val a
             require(file.length() in 1L..MAX_BYTES.toLong())
             gson.fromJson(file.readText(),CachedShelf::class.java)
         }.getOrNull() ?: return null
-        if (snap.generation!=key || !snap.fresh(now,MAX_AGE_MS)) {
+        // Only the connected account's own display record survives long offline
+        // periods. Retain the normal freshness check for online refreshes.
+        val expired = if (section == "profile") snap.time > now else !snap.fresh(now,MAX_AGE_MS)
+        if (snap.generation!=key || expired) {
             file.delete()
             return null
         }

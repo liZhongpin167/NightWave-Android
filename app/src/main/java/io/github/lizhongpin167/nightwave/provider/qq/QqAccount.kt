@@ -18,6 +18,7 @@ import java.util.UUID
 
 internal const val QQ_PREFIX = "qqmusic:"
 private const val SLOT = "nightwave.provider.qqmusic"
+private const val PROFILE_SLOT = "nightwave.provider.qqmusic.profile"
 internal const val SONG_PAGE = 200
 
 /** A fresh user-approved grant belongs only to this installation. No imported credentials. */
@@ -40,12 +41,33 @@ internal class QqAccount(private val secrets: Secrets) {
     fun restore(): String? = load()?.owner
     fun owns(owner: String) = active?.owner == owner
 
+    // A separate encrypted record: offline display must not rewrite a valid grant,
+    // cache expiring membership information, or restore a previous account's identity.
+    @Synchronized fun cachedIdentity(owner: String): QqShelf {
+        if (!owns(owner)) return QqShelf()
+        return try {
+            readQqIdentity(owner, secrets.read(PROFILE_SLOT).optString("musicToken"))
+        } catch (_: Exception) { QqShelf() }
+    }
+
+    @Synchronized fun cacheIdentity(owner: String, name: String, avatar: String?) {
+        if (!owns(owner)) return
+        try {
+            val data = JSONObject().put("owner", owner).put("name", name.trim().take(160))
+            avatar?.let(::offlineQqAvatar)?.let { data.put("avatar", it) }
+            secrets.saveMusicToken(PROFILE_SLOT, data.toString())
+        } catch (_: Exception) {
+            // Profile storage is best effort and must not fail a successful library sync.
+        }
+    }
+
     @Synchronized fun accept(approvedGrant: String): String {
         val session = QQMusicSessionStore.parse(approvedGrant)
         check(session.isLoggedIn)
         val owner = QQ_PREFIX + UUID.randomUUID()
         val saved = JSONObject().put("owner", owner).put("grant", approvedGrant)
         secrets.saveMusicToken(SLOT, saved.toString())
+        secrets.remove(PROFILE_SLOT)
         quality.clear()
         active = Account(owner, session)
         return owner
@@ -74,6 +96,7 @@ internal class QqAccount(private val secrets: Secrets) {
         quality.clear()
         active = null
         secrets.remove(SLOT)
+        secrets.remove(PROFILE_SLOT)
     }
 
     private fun requireOwner(owner: String): QQMusicSession =
@@ -81,18 +104,25 @@ internal class QqAccount(private val secrets: Secrets) {
 
     fun gateway(owner: String): QqGateway = QqGateway(owner) { requireOwner(owner) }
 
+    suspend fun likedRows(owner: String, list: MusicPlaylistSummary, reader: QqLikedReader,
+                          update: (List<Track>) -> Unit) {
+        require(list.dirId == 201)
+        val api = QQMusicPlaylistClient({ requireOwner(owner) })
+        reader.read({ offset ->
+            val page = api.pageAt(list, offset, LIKED_PAGE)
+            val rows = withContext(Dispatchers.Default) { page.tracks.map { it.nightTrack(owner) } }
+            if (!owns(owner)) throw IOException("QQ Music session changed")
+            LikedPage(rows, page.rawCount, page.total, page.hasMore)
+        }, update)
+    }
+
     suspend fun songs(owner: String, list: MusicPlaylistSummary, update: (List<Track>) -> Unit) {
         val api = QQMusicPlaylistClient({ requireOwner(owner) })
-        var reported: Long? = null
         var loaded = 0
-        collectPages(SONG_PAGE, { page ->
-            val data = api.detail(list, page, SONG_PAGE)
-            reported = data.total
-            val songs = withContext(Dispatchers.Default) { data.tracks.map { it.nightTrack(owner) } }
-            Slice(songs, data.total, data.hasMore)
-        }, { it.id }, keepRepeats = true) { rows ->
+        val reported = api.readPlaylistSongs(owner, list) { rows ->
+            if (!owns(owner)) throw IOException("QQ Music session changed")
             loaded = rows.size
-            if (owns(owner)) update(rows)
+            update(rows)
         }
         if (loaded != list.trackCount || reported != loaded.toLong()) {
             // Counts only. Do not log identifiers, content, user names or server response bodies.
@@ -122,7 +152,27 @@ internal data class QqShelf(val name: String = "", val lists: List<MusicPlaylist
                             val avatar: String? = null, val benefits: MusicBenefits? = null,
                             val saved: List<MusicPlaylistSummary> = emptyList(),
                             val albums: List<QqCard> = emptyList(), val artists: List<QqCard> = emptyList(),
-                            val missing: Set<QqGroup> = emptySet())
+                            val issues: Map<QqGroup, QqReadIssue> = emptyMap(),
+                            val directoryIssue: QqReadIssue? = null) {
+    val missing get() = issues.keys
+}
+
+internal fun readQqIdentity(owner: String, raw: String): QqShelf {
+    if (!owner.startsWith(QQ_PREFIX) || raw.isBlank()) return QqShelf()
+    val record = try { JSONObject(raw) } catch (_: Exception) { return QqShelf() }
+    if (record.opt("owner") != owner) return QqShelf()
+    return QqShelf(name = (record.opt("name") as? String).orEmpty().trim().take(160),
+        avatar = (record.opt("avatar") as? String)?.let(::offlineQqAvatar))
+}
+
+private fun offlineQqAvatar(raw: String): String? {
+    if (raw.length > 2048) return null
+    val url = qqAvatar(raw)?.toHttpUrlOrNull() ?: return null
+    if (url.queryParameterNames.any { key ->
+            listOf("token", "cookie", "ticket", "skey", "auth", "session").any { key.contains(it, true) }
+        }) return null
+    return url.newBuilder().fragment(null).build().toString()
+}
 
 internal fun qqAvatar(value: String): String? {
     val url = (if (value.startsWith("//")) "https:$value" else value).toHttpUrlOrNull() ?: return null
@@ -135,21 +185,54 @@ internal fun qqAvatar(value: String): String? {
 }
 internal data class Slice<T>(val items: List<T>, val total: Long?, val more: Boolean? = null)
 
+internal suspend fun QQMusicPlaylistClient.readPlaylistSongs(
+    owner: String, list: MusicPlaylistSummary, publish: (List<Track>) -> Unit
+): Long? {
+    val strict = list.dirId == 201
+    // detail() falls back to trackCount when total_song_num is absent. A stale directory
+    // estimate must not stop a full page early or invalidate a genuine new end of likes.
+    val request = if (strict) list.copy(trackCount = null) else list
+    var reported: Long? = null
+    collectPages(SONG_PAGE, { page ->
+        val data = detail(request, page, SONG_PAGE)
+        reported = data.total ?: reported
+        val songs = withContext(Dispatchers.Default) { data.tracks.map { it.nightTrack(owner) } }
+        Slice(songs, data.total, data.hasMore)
+    }, { it.id }, keepRepeats = true, strict = strict, publish = publish)
+    return reported
+}
+
 // Slice by upstream offsets, not accepted row count (duplicates and unavailable items exist).
 internal suspend fun <T> collectPages(
     limit: Int, fetch: suspend (Int) -> Slice<T>, id: (T) -> String,
-    keepRepeats: Boolean = false, publish: (List<T>) -> Unit
+    keepRepeats: Boolean = false, strict: Boolean = false, publish: (List<T>) -> Unit
 ) {
     val rows = mutableListOf<T>()
     val ids = hashSetOf<String>()
     val pages = hashSetOf<List<String>>()
+    var knownTotal: Long? = null
     var page = 1
     while (true) {
         currentCoroutineContext().ensureActive()
         val slice = fetch(page)
         currentCoroutineContext().ensureActive()
         val before = rows.size
-        if (keepRepeats) {
+        val total = slice.total ?: knownTotal
+        val more = slice.more ?: (total?.let { page.toLong() * limit < it } ?: (slice.items.size >= limit))
+        if (strict) {
+            // Likes are a set. A shifted or partially overlapping page can fill the
+            // advertised count while omitting a song, even if no whole page repeats.
+            if (slice.items.any { !ids.add(id(it)) }) throw IOException("Repeated QQ liked song")
+            if (knownTotal != null && total != knownTotal) throw IOException("QQ playlist changed during read")
+            knownTotal = total
+            val count = before.toLong() + slice.items.size
+            // Pagination uses fixed offsets. A short nonterminal page leaves a gap.
+            val inconsistent = total != null && (if (more) count >= total else count != total)
+            if (inconsistent || slice.items.size > limit || (more && slice.items.size < limit) ||
+                (count == 0L && total == null && slice.more == null))
+                throw IOException("Incomplete QQ playlist")
+            rows.addAll(slice.items)
+        } else if (keepRepeats) {
             // Entries in a playlist are ordered occurrences, not a set of song IDs.
             // A looping server can return a whole previous page for another offset.
             if (!pages.add(slice.items.map(id))) return
@@ -158,7 +241,6 @@ internal suspend fun <T> collectPages(
             slice.items.filterTo(rows) { ids.add(id(it)) }
         }
         if (page == 1 || before != rows.size) publish(rows.toList())
-        val more = slice.more ?: (slice.total?.let { page.toLong() * limit < it } ?: (slice.items.size >= limit))
         if (!more || slice.items.isEmpty() || before == rows.size) return
         page++
     }

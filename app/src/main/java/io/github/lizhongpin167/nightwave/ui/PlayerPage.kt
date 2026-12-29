@@ -23,6 +23,7 @@ import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.Modifier
@@ -30,8 +31,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -46,9 +51,20 @@ internal class PlayerLinks(
     val art: androidx.compose.ui.graphics.painter.Painter, val cover: Modifier, val transport: Modifier,
     private val motion: PlayerLabelMotion?, private val expanded: Boolean,
     private val source: String? = null, val bar: Modifier = Modifier,
-    private val busy: Boolean = false, val navigation: Modifier = Modifier,
-    val tilt: CoverTilt = CoverTilt()
+    val busy: Boolean = false, val navigation: Modifier = Modifier,
+    val tilt: CoverTilt = CoverTilt(),
+    private val flight: PlayerTransportMotion? = null, val pull: Modifier = Modifier,
+    val header: Modifier = Modifier
 ) {
+    @Composable fun button(role: TransportRole, iconRatio: Float, restart: Boolean = false) =
+        flight?.endpoint(role, expanded, restart, iconRatio)
+
+    @Composable fun timeline(id: String, rail: Boolean = false) =
+        flight?.timeline?.anchor(expanded, id, rail) ?: if (expanded) Modifier else navigation
+
+    @Composable fun landing(side: Float, start: Float = .57f): Modifier =
+        flight?.landing(side, start) ?: Modifier
+
     @Composable fun Label(value: String, style: androidx.compose.ui.text.TextStyle,
         color: Color = LocalContentColor.current, byline: Boolean = false,
         lines: Int = 1, modifier: Modifier = Modifier) {
@@ -64,34 +80,33 @@ internal class PlayerLinks(
 /** Keep transport slots stable even when a remote renderer restricts skipping. */
 @Composable internal fun PlayerStep(
     state:Playing, model:PlayerPort, motion:Boolean, forward:Boolean,
-    foreground:Color=MaterialTheme.colorScheme.onBackground, iconSize:Dp=24.dp
+    foreground:Color=MaterialTheme.colorScheme.onBackground, iconSize:Dp=24.dp,
+    links: PlayerLinks? = null
 ) {
-    val previous=state.previousAction
-    val restart=!forward && previous==PreviousAction.RESTART
-    val enabled=if (forward) state.capabilities.canNext else previous!=PreviousAction.DISABLED
+    val step = state.playbackStep(forward)
+    val restart = step == PlaybackStep.RESTART
+    val enabled = step != null
     if (!enabled && state.remoteLabel==null) return
     val label=when { forward -> "下一首"; restart -> "从头播放本曲"; else -> "上一首" }
     PlayerButton(if(forward) WaveIcons.SkipNext else WaveIcons.SkipPrevious, label, motion, {
-        when {
-            forward -> model.next()
-            restart -> model.seek(0L)
-            else -> model.previous()
-        }
+        step?.invoke(model)
     }, foreground=if(enabled) foreground else foreground.copy(alpha=.38f),
-        iconSize=iconSize,enabled=enabled)
+        iconSize=iconSize,enabled=enabled, transport = if (!enabled) null else
+            links?.button(if (forward) TransportRole.NEXT else TransportRole.PREVIOUS, iconSize / 48.dp, restart))
 }
 
 /** Never expose a play command on a read-only route, including in focus and mini layouts. */
 @Composable internal fun PlaybackToggle(
     state: Playing, model: PlayerPort, motion: Boolean, background: Color, foreground: Color,
-    size: Dp = 48.dp, iconSize: Dp = 24.dp
+    size: Dp = 48.dp, iconSize: Dp = 24.dp, links: PlayerLinks? = null
 ) {
     val devices = model.actions.devices
     when {
         state.capabilities.canToggle -> PlayerButton(
             if (state.playRequested) WaveIcons.Pause else WaveIcons.PlayArrow,
             if (state.playRequested) "暂停" else "播放", motion, model::toggle,
-            background = background, foreground = foreground, size = size, iconSize = iconSize)
+            background = background, foreground = foreground, size = size, iconSize = iconSize,
+            transport = links?.button(TransportRole.PLAY, iconSize / size))
         devices != null -> PlayerButton(Icons.Default.Devices, "选择播放设备", motion, devices,
             background = background, foreground = foreground, size = size, iconSize = iconSize)
         else -> Spacer(Modifier.size(size))
@@ -108,9 +123,21 @@ internal class PlayerLinks(
     val spacing = if (rail != Rail.Bottom) Modifier.padding(top = 10.dp) else Modifier.padding(horizontal=18.dp,vertical=1.dp)
     val largeArt = rail.largeArt
     val progressColor = LocalSeekAccent.current ?: scheme.primary
-    Box(spacing.fillMaxWidth().dockMask(shape).then(links.bar).surfacePull(shape).clip(shape)) {
-        if (rail == Rail.Bottom) GlassBarBackground(shape, glassProgress.value)
-        else Box(Modifier.matchParentSize().background(scheme.onSurface.copy(alpha=.06f)))
+    // Let only the timeline paint through the lower rim. Its 12dp anchor, the
+    // glass mask and the transport's hit area still move together on a pull.
+    val spill = rail == Rail.Bottom && duration > 0 && appearance.liquidNavigation &&
+        !LocalMiuix.current && LocalNightMotion.current.decorative
+    val pane = if (spill) Modifier.clip(shape) else Modifier
+    // Observe UP before the glass press handler cancels dragged taps. On a very
+    // fast swipe there may be no intermediate MOVE to claim this gesture.
+    Box(spacing.fillMaxWidth().dockMask(shape).then(links.bar).then(links.pull)
+        .surfacePull(shape, allowOverflow = spill)
+        .then(if (spill) Modifier else Modifier.clip(shape))) {
+        // Fade just the empty shell with the navigation, never the moving anchors.
+        Box(Modifier.matchParentSize().then(pane).then(links.navigation)) {
+            if (rail == Rail.Bottom) GlassBarBackground(shape, glassProgress.value)
+            else Box(Modifier.matchParentSize().background(scheme.onSurface.copy(alpha=.06f)))
+        }
         SurfaceContent {
             val title: @Composable RowScope.() -> Unit = {
                 if (!largeArt) links.Artwork(Modifier.size(if (rail != Rail.Bottom) 36.dp else 42.dp).then(links.cover).clip(waveShape(12.dp)))
@@ -123,14 +150,14 @@ internal class PlayerLinks(
                 }
             }
             val controls: @Composable () -> Unit = {
-                if (rail != Rail.Bottom) PlayerStep(state,model,appearance.motion,false)
+                if (rail != Rail.Bottom) PlayerStep(state,model,appearance.motion,false,links=links)
                 PlaybackToggle(state, model, appearance.motion,
-                    scheme.primary.copy(alpha = if (isLightGlass()) .07f else .16f), scheme.primary)
+                    scheme.primary.copy(alpha = if (isLightGlass()) .07f else .16f), scheme.primary, links = links)
                 if (rail == Rail.Bottom && (state.capabilities.canNext || state.remoteLabel != null))
                     Spacer(Modifier.width(8.dp))
-                PlayerStep(state,model,appearance.motion,true)
+                PlayerStep(state,model,appearance.motion,true,links=links)
             }
-            val open = Modifier.fillMaxWidth().waveClick(onClickLabel="打开播放页",onClick=expand)
+            val open = Modifier.fillMaxWidth().then(pane).then(links.transport).waveClick(onClickLabel="打开播放页",onClick=expand)
             if (rail != Rail.Bottom) Column {
                 Column(open.padding(6.dp)) {
                     if (largeArt) links.Artwork(Modifier.fillMaxWidth().aspectRatio(1f).then(links.cover).clip(waveShape(18.dp)))
@@ -139,10 +166,12 @@ internal class PlayerLinks(
                 }
                 if (largeArt && duration > 0) {
                     Box(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
-                        PlayerTimeline(track, state, model, progressColor, rail = true)
+                        PlayerTimeline(track, state, model, progressColor, links, rail = true)
                     }
                 }
-                Row(Modifier.fillMaxWidth().padding(bottom=if (!largeArt && duration > 0) 11.dp else 5.dp),horizontalArrangement=Arrangement.SpaceEvenly) { controls() }
+                Row(Modifier.fillMaxWidth().playerPullExclusion().then(links.transport)
+                    .padding(bottom=if (!largeArt && duration > 0) 11.dp else 5.dp),
+                    horizontalArrangement=Arrangement.SpaceEvenly) { controls() }
             } else Row(open.padding(start=9.dp,end=5.dp,top=5.dp,bottom=if (duration > 0) 11.dp else 6.dp),
                 verticalAlignment=Alignment.CenterVertically) { title();controls() }
         }
@@ -151,7 +180,8 @@ internal class PlayerLinks(
             DockGlowProgress(position, duration, state.playing && !state.buffering, progressColor,
                 Modifier.align(Alignment.BottomCenter)
                     .padding(horizontal = if (rail == Rail.Bottom) 25.dp else 15.dp)
-                    .fillMaxWidth().height(12.dp).graphicsLayer())
+                    .fillMaxWidth().height(12.dp).then(links.timeline(track.id)).graphicsLayer(),
+                buffered = bufferedUntil(model, track.id), spill = spill)
         }
     }
 }
@@ -165,6 +195,26 @@ internal fun playerFace(hideArt: Boolean, hasLyrics: Boolean, showLyrics: Boolea
     else -> PlayerFace.Cover
 }
 
+// Dimensions here are the pane's actual dp after insets, header and any inline queue.
+internal data class PlayerControlFit(val width: Float, val height: Float, val phoneWide: Boolean = false) {
+    val short = height < 270f
+    val playSize = if (height < 212f || width < 254f) 48f else 60f
+    // Four 48dp actions plus play. Leave a little room for per-child pixel rounding.
+    val inset = ((width - playSize - 194f) / 2f).coerceIn(0f, 14f)
+    val separateActions = width < 242f
+}
+
+internal fun playerControlFit(width: Float, height: Float, wide: Boolean, hidden: Boolean): PlayerControlFit {
+    val panelWidth = when {
+        !wide -> width
+        hidden -> minOf(560f, width)
+        else -> maxOf(264f, (width - 12f) / 2f).coerceAtMost(width)
+    }
+    // A weighted artwork slot otherwise receives zero height in short split-screen windows.
+    val reserve = if (wide || hidden) 0f else minOf(136f, height * .34f)
+    return PlayerControlFit(panelWidth, height - reserve)
+}
+
 @Composable internal fun ExpandedPlayer(
     track: Track, state: Playing, appearance: Appearance, model: PlayerPort, coverAccent: Color?,
     links: PlayerLinks, active: Boolean, onFocus: (() -> Unit)?,
@@ -174,7 +224,11 @@ internal fun playerFace(hideArt: Boolean, hasLyrics: Boolean, showLyrics: Boolea
     val actions = model.actions
     val qqHub = LocalQqHub.current?.takeIf { it.gateway.owner == track.sourceId }
     val refs = remember(track.metadataKey, track.sourceId) { track.qqRefs() }
-    val openArtist = if (qqHub != null && refs.artists.isNotEmpty()) qqHub::artists else actions.artist
+    val openArtist = when {
+        qqHub != null && refs.artists.isNotEmpty() -> qqHub::artists
+        track.providerManaged -> null
+        else -> actions.artist
+    }
     val ownsQueue = state.queueOwner == QueueOwner.NIGHTWAVE && queue != null
     val openQueue: (() -> Unit)? = when {
         ownsQueue -> ({ queueOpen = !queueOpen })
@@ -182,235 +236,371 @@ internal fun playerFace(hideArt: Boolean, hasLyrics: Boolean, showLyrics: Boolea
         else -> null
     }
     val queueLabel = if (ownsQueue) "播放列表" else "设备播放队列"
-    val amount = remember { mutableFloatStateOf(0f) }
-    var showLyrics by rememberSaveable { mutableStateOf(false) }
-    val lyricsTransition = backTransition(showLyrics, false, active && !queueOpen, { showLyrics = false })
+    var showLyrics by rememberSaveable(actions.lyrics) { mutableStateOf(false) }
     val scheme = MaterialTheme.colorScheme
     val controlShape = waveShape(26.dp)
     val quietFill = scheme.onBackground.copy(alpha = if (isLightGlass()) .035f else .09f)
     val muted = scheme.onBackground.copy(alpha = .74f)
     val timing = LocalNightMotion.current
-    val transparent = appearance.uiStyle == "glass" && appearance.theme == "flow"
+    val focusMotion = timing.decorative && appearance.motion && !appearance.lightMotion
+    val lyricTime = timing.duration(if (appearance.motion) 360 else 0)
+    val lyricsTransition = backTransition(showLyrics, false, active && !queueOpen, { showLyrics = false },
+        tween(lyricTime, easing = NightMotion.Player))
+    // The cover, words and individual lines share one reversible clock, even on a cancelled swipe.
+    val blend = lyricsTransition.animateFloat({ tween(lyricTime, easing = LinearEasing) },
+        label = "cover to words") { if (it) 1f else 0f }
+    val retainWords by remember(blend) { derivedStateOf { blend.value > 0f } }
+    val retainCover by remember(blend) { derivedStateOf { blend.value < 1f } }
+    val transparent = appearance.flowGlass
+    val monoGlass = appearance.uiStyle == "glass" && !transparent
     val accent = coverAccent?.takeIf { transparent && appearance.accentIndex < 0 } ?: scheme.primary
     val selectedFill = accent.copy(alpha = .18f)
     val tablet = LocalTablet.current
     val artwork: @Composable (Modifier) -> Unit = { modifier ->
-        BoxWithConstraints(modifier, contentAlignment = Alignment.Center) {
+        BoxWithConstraints(modifier.clipToBounds(), contentAlignment = Alignment.Center) {
             val artSize = (minOf(maxWidth, maxHeight) - 20.dp).coerceIn(0.dp, if (tablet) 480.dp else 400.dp)
-            val artAlignment = if (maxHeight > maxWidth) BiasAlignment(0f, -.16f) else Alignment.Center
-            val lyricTravel = with(androidx.compose.ui.platform.LocalDensity.current) { 14.dp.roundToPx() }
-            val blend by lyricsTransition.animateFloat({ timing.transition(270) }, label = "cover to words") { if (it) 1f else 0f }
-            lyricsTransition.AnimatedContent(modifier = Modifier.fillMaxSize().clipToBounds().graphicsLayer {
-                val haze = 4 * blend * (1 - blend)
-                renderEffect = lyricBlur(if (timing.decorative) haze * 3.dp.toPx() else 0f)
-            },
-                transitionSpec = {
-                    if (appearance.motion) {
-                        val enter = fadeIn(timing.transition(220)) +
-                            slideInVertically(timing.transition(220)) {
-                                if (targetState) lyricTravel else -lyricTravel / 2
-                            }
-                        val exit = fadeOut(timing.transition(180)) +
-                            slideOutVertically(timing.transition(180)) {
-                                if (targetState) -lyricTravel / 2 else lyricTravel
-                            }
-                        (enter togetherWith exit).using(null)
-                    } else EnterTransition.None togetherWith ExitTransition.None
-                }) { lyrics ->
-                when (playerFace(appearance.hideArt, actions.lyrics, lyrics)) {
-                    PlayerFace.Lyrics -> {
-                        Box(Modifier.fillMaxSize().waveClick { showLyrics = false }) {
-                            key(track.id) { PlayerLyrics(track, appearance, model, coverAccent ?: accent, state.capabilities.canSeek) }
-                        }
+            val artAlignment = if (maxHeight > maxWidth && (tablet || androidx.compose.ui.platform.LocalConfiguration.current.orientation != android.content.res.Configuration.ORIENTATION_LANDSCAPE))
+                BiasAlignment(0f, -.16f) else Alignment.Center
+            // Keep both faces only for the crossing. Never let the outgoing face accept a seek.
+            if (!appearance.hideArt && (!showLyrics || retainCover)) {
+                Box(Modifier.fillMaxSize().pageInput(!showLyrics).graphicsLayer {
+                    val value = blend.value.coerceIn(0f, 1f)
+                    val leaving = if (focusMotion) motionBand(value, .04f, .78f) else value
+                    alpha = 1f - leaving
+                    if (focusMotion) {
+                        scaleX = 1f - .13f * leaving
+                        scaleY = scaleX
+                        translationY = -12.dp.toPx() * leaving
+                        renderEffect = transparentEdgeBlur(4.dp.toPx() * leaving)
                     }
-                    PlayerFace.Hidden -> Spacer(Modifier.fillMaxSize())
-                    PlayerFace.Cover -> Box(Modifier.fillMaxSize(), contentAlignment = artAlignment) {
-                        val artShape = RoundedCornerShape(26.dp)
-                        val actionLabel = when {
-                            actions.lyrics -> "显示歌词"
-                            openQueue != null -> "打开$queueLabel"
-                            actions.devices != null -> "选择播放设备"
-                            else -> "收起播放页"
+                }, contentAlignment = artAlignment) {
+                    val artShape = RoundedCornerShape(26.dp)
+                    val actionLabel = when {
+                        actions.lyrics -> "显示歌词"
+                        openQueue != null -> "打开$queueLabel"
+                        actions.devices != null -> "选择播放设备"
+                        else -> "收起播放页"
+                    }
+                    InteractiveArtwork(appearance.motion, {
+                        when {
+                            actions.lyrics -> showLyrics = true
+                            openQueue != null -> openQueue()
+                            actions.devices != null -> actions.devices.invoke()
+                            else -> close()
                         }
-                        InteractiveArtwork(appearance.motion, {
-                            when {
-                                actions.lyrics -> showLyrics = true
-                                openQueue != null -> openQueue()
-                                actions.devices != null -> actions.devices.invoke()
-                                else -> close()
-                            }
-                        }, actionLabel, Modifier.size(artSize).then(links.cover), links.tilt) {
-                            links.Artwork(Modifier.fillMaxSize())
-                            if (track.cover.isBlank()) {
-                                Icon(Icons.Default.Album, null, Modifier.align(Alignment.Center).size(64.dp),
-                                    tint = Color.White.copy(alpha = .38f))
-                            }
-                            Box(Modifier.matchParentSize().border(1.dp, Color.White.copy(alpha = .19f), artShape))
+                    }, actionLabel, Modifier.size(artSize).then(links.cover), links.tilt,
+                        player = model.takeIf {
+                            active && !links.busy && !queueOpen && !showLyrics && !retainWords && state.id == track.id
+                        }, trackId = track.id) {
+                        links.Artwork(Modifier.fillMaxSize())
+                        if (track.cover.isBlank()) {
+                            Icon(Icons.Default.Album, null, Modifier.align(Alignment.Center).size(64.dp),
+                                tint = Color.White.copy(alpha = .38f))
                         }
+                        Box(Modifier.matchParentSize().border(1.dp, Color.White.copy(alpha = .19f), artShape))
+                    }
+                }
+            }
+            if (actions.lyrics && (showLyrics || retainWords)) {
+                Box(Modifier.fillMaxSize().playerPullExclusion().pageInput(showLyrics).graphicsLayer {
+                    val value = blend.value.coerceIn(0f, 1f)
+                    val arriving = if (focusMotion) motionBand(value, .14f, .72f) else value
+                    alpha = arriving
+                    if (focusMotion) {
+                        scaleX = .965f + .035f * arriving
+                        scaleY = scaleX
+                        translationY = 12.dp.toPx() * (1f - arriving)
+                    }
+                }.waveClick { showLyrics = false }) {
+                    key(track.id) {
+                        PlayerLyrics(track, appearance, model, coverAccent ?: accent, state.capabilities.canSeek, blend)
                     }
                 }
             }
         }
     }
-    val controls: @Composable (Modifier) -> Unit = { modifier ->
-        val panel = if (transparent || appearance.uiStyle == "miuix") Modifier else Modifier.clip(controlShape)
-            .actionGlass(controlShape, enabled = isLightGlass(), intensity = .85f).background(quietFill)
-            .border(1.dp, scheme.onBackground.copy(alpha = .12f), controlShape)
-        Column(modifier.then(panel).padding(horizontal = 14.dp, vertical = 10.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    links.Label(track.title, MaterialTheme.typography.titleLarge.copy(
-                        fontSize = 23.sp, fontWeight = FontWeight.SemiBold, lineHeight = 29.sp), lines = 2)
-                    links.Label(track.artist, MaterialTheme.typography.bodyMedium,
-                        color = scheme.onBackground.copy(alpha = .74f), byline = true,
-                        modifier = if (openArtist != null && track.artist.isNotBlank())
-                            Modifier.waveClick("查看歌手") { openArtist.invoke(track) } else Modifier)
-                }
-                if (qqHub != null && (track.metadataKey.substringBefore('|').toLongOrNull() ?: 0L) > 0L) {
-                    val qqState by qqHub.vm.screen.collectAsStateWithLifecycle()
-                    if (qqState.shelf.lists.any { it.dirId == 201 }) {
-                        val liked = qqState.likes?.contains(track.remoteId) == true
-                        PlayerButton(if (liked) WaveIcons.Favorite else WaveIcons.FavoriteBorder,
-                            word(R.string.q4_heart), appearance.motion, { qqHub.prompt = QqPrompt.Like(track) },
-                            trackKey = track.id, background = quietFill, foreground = if (liked) accent else muted)
+    val controls: @Composable (Modifier, PlayerControlFit) -> Unit = { modifier, fit ->
+        val light = isLightGlass()
+        // A plain backdrop has no artwork to refract. Give the glass a bright
+        // shoulder and a shaded lower edge, then draw the shared glints on top.
+        val panel = if (!monoGlass) Modifier else Modifier.clip(controlShape)
+            .background(Brush.verticalGradient(
+                0f to Color.White.copy(alpha = if (light) .76f else .06f),
+                .42f to scheme.surface.copy(alpha = .52f),
+                .88f to scheme.primary.copy(alpha = if (light) .075f else .045f),
+                1f to Color.White.copy(alpha = if (light) .30f else .08f)
+            ))
+            .actionGlass(controlShape)
+            .border(1.dp, Brush.linearGradient(
+                0f to Color.White.copy(alpha = if (light) .96f else .45f),
+                .45f to scheme.onSurface.copy(alpha = .13f),
+                .78f to scheme.onSurface.copy(alpha = .22f),
+                1f to Color.White.copy(alpha = .62f)
+            ), controlShape)
+        // PlayerButton paints its fill over actionGlass; an opaque primary
+        // would hide both the lens and its rim. Leave device handoff unchanged.
+        val glassPlay = monoGlass && state.capabilities.canToggle
+        val compact = fit.short
+        val spacious = fit.phoneWide && fit.height >= 224f
+        val artistStyle = MaterialTheme.typography.bodyMedium
+        val scrollDetails = compact || state.error.isNotBlank() ||
+            androidx.compose.ui.platform.LocalDensity.current.fontScale > 1.1f
+        Column(modifier.width(fit.width.dp).heightIn(max = fit.height.dp).then(panel)
+            .padding(horizontal = fit.inset.dp, vertical = if (compact) 0.dp else 10.dp)) {
+            // Keep the transport visible even with a long error, large fonts or a tiny window.
+            Column(Modifier.weight(1f, fill = false)
+                .then(if (scrollDetails) Modifier.playerPullExclusion().verticalScroll(rememberScrollState()) else Modifier)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        links.Label(track.title, MaterialTheme.typography.titleLarge.copy(
+                            fontSize = if (spacious) 25.sp else if (compact) 18.sp else 23.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            lineHeight = if (spacious) 31.sp else if (compact) 23.sp else 29.sp),
+                            lines = if (compact || fit.phoneWide) 1 else 2)
+                        links.Label(track.artist, if (spacious) artistStyle.copy(fontSize = 16.sp, lineHeight = 23.sp) else artistStyle,
+                            color = scheme.onBackground.copy(alpha = .74f), byline = true,
+                            modifier = if (openArtist != null && track.artist.isNotBlank())
+                                Modifier.waveClick("查看歌手") { openArtist.invoke(track) } else Modifier)
                     }
-                } else if(actions.favorite != null && !track.sourceId.startsWith("qqmusic:")) PlayerButton(if (track.favorite) WaveIcons.Favorite else WaveIcons.FavoriteBorder,
-                    if (track.favorite) "取消收藏" else "收藏", appearance.motion, { actions.favorite.invoke(track) },
-                    trackKey = track.id, cue = if (track.favorite) TouchCue.Tap else TouchCue.Favorite,
-                    background = if (track.favorite) selectedFill else quietFill,
-                    foreground = if (track.favorite) accent else muted)
+                    if (qqHub != null && (track.metadataKey.substringBefore('|').toLongOrNull() ?: 0L) > 0L) {
+                        val qqState by qqHub.vm.screen.collectAsStateWithLifecycle()
+                        if (qqState.shelf.lists.any { it.dirId == 201 }) {
+                            val liked = qqState.likeStatus(track)
+                            val icon = when (liked) {
+                                true -> WaveIcons.Favorite
+                                false -> WaveIcons.FavoriteBorder
+                                null -> WaveIcons.FavoritePending
+                            }
+                            PlayerButton(icon, word(if (liked == null) R.string.qq_like_unknown else R.string.q4_heart),
+                                appearance.motion, { if (!qqState.writing) qqHub.prompt = QqPrompt.Like(track) },
+                                trackKey = track.id, background = quietFill, foreground = if (liked == true) accent else muted,
+                                modifier = links.transport.then(links.landing(1f, .46f)))
+                        }
+                    } else if(actions.favorite != null && !track.providerManaged) PlayerButton(if (track.favorite) WaveIcons.Favorite else WaveIcons.FavoriteBorder,
+                        if (track.favorite) "取消收藏" else "收藏", appearance.motion, { actions.favorite.invoke(track) },
+                        trackKey = track.id, cue = if (track.favorite) TouchCue.Tap else TouchCue.Favorite,
+                        background = if (track.favorite) selectedFill else quietFill,
+                        foreground = if (track.favorite) accent else muted,
+                        modifier = links.transport.then(links.landing(1f, .46f)))
+                }
+                if (state.error.isNotBlank()) Text(displayLabel(state.error), color = scheme.error, fontSize = 12.sp,
+                    maxLines = if (compact) 1 else 2, overflow = TextOverflow.Ellipsis)
+                key(track.id, state.device?.id, state.capabilities.canSeek) {
+                    val progressAccent = LocalSeekAccent.current ?: scheme.primary
+                    Column(Modifier.fillMaxWidth()) {
+                        if (spacious) Spacer(Modifier.height(6.dp))
+                        PlayerTimeline(track, state, model, progressAccent, links, phoneWide = fit.phoneWide)
+                    }
+                }
             }
-            if (state.error.isNotBlank()) Text(displayLabel(state.error), color = scheme.error, fontSize = 12.sp)
-            key(track.id, state.device?.id, state.capabilities.canSeek) {
-                val progressAccent = LocalSeekAccent.current ?: scheme.primary
-                PlayerTimeline(track, state, model, progressAccent)
-            }
-            Row(Modifier.fillMaxWidth().then(links.transport).padding(top = 5.dp),
-                horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            val modeAction: @Composable () -> Unit = {
                 val mode = when {
                     state.repeat == Player.REPEAT_MODE_ONE -> WaveIcons.RepeatOne
                     state.shuffle -> WaveIcons.Shuffle
                     state.repeat == Player.REPEAT_MODE_ALL -> WaveIcons.Repeat
                     else -> WaveIcons.Order
                 }
-                if(actions.original != null) PlayerButton(Icons.AutoMirrored.Filled.OpenInNew,"在 ${actions.source} 打开",appearance.motion,actions.original,foreground=muted,iconSize=22.dp)
+                if(actions.original != null) PlayerButton(Icons.AutoMirrored.Filled.OpenInNew,"在 ${actions.source} 打开",appearance.motion,actions.original,foreground=muted,iconSize=22.dp,modifier=links.landing(-1f))
                 else if(actions.mode != null && state.capabilities.canChangeMode) PlayerButton(mode, "播放模式", appearance.motion, actions.mode,
                     foreground = if (mode == WaveIcons.Order) muted else accent,
                     background = if (mode == WaveIcons.Order) Color.Transparent else selectedFill,
-                    state = state.modeName(), iconSize = 22.dp)
+                    state = state.modeName(), iconSize = 22.dp, modifier = links.landing(-1f))
                 else Spacer(Modifier.size(48.dp))
+            }
+            val queueAction: @Composable () -> Unit = {
+                if (openQueue != null) PlayerButton(WaveIcons.Queue, queueLabel, appearance.motion,
+                    openQueue, foreground = muted, iconSize = 23.dp, modifier = links.landing(1f))
+                else Spacer(Modifier.size(48.dp))
+            }
+            if (fit.separateActions && (actions.original != null || actions.mode != null || openQueue != null)) {
+                Row(Modifier.fillMaxWidth().then(links.transport), horizontalArrangement = Arrangement.SpaceEvenly) {
+                    modeAction()
+                    queueAction()
+                }
+            }
+            Row(Modifier.fillMaxWidth().then(links.transport)
+                .padding(top = if (spacious) 16.dp else if (compact) 0.dp else 5.dp),
+                horizontalArrangement = if (fit.separateActions) Arrangement.SpaceEvenly else Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically) {
+                if (!fit.separateActions) modeAction()
                 if (state.capabilities.canPrevious || state.remoteLabel!=null)
-                    PlayerStep(state,model,appearance.motion,false,iconSize=29.dp)
+                    PlayerStep(state,model,appearance.motion,false,iconSize=29.dp,links=links)
                 else Spacer(Modifier.size(48.dp))
                 PlaybackToggle(state, model, appearance.motion,
-                    background = if (transparent) selectedFill else scheme.primary,
-                    foreground = if (transparent) accent else scheme.onPrimary, size = 60.dp, iconSize = 32.dp)
+                    background = when {
+                        glassPlay -> scheme.primary.copy(alpha = if (light) .20f else .15f)
+                        transparent -> selectedFill
+                        else -> scheme.primary
+                    },
+                    foreground = when {
+                        glassPlay -> scheme.onBackground
+                        transparent -> accent
+                        else -> scheme.onPrimary
+                    }, size = fit.playSize.dp,
+                    iconSize = if (fit.playSize < 60f) 27.dp else 32.dp, links = links)
                 if (state.capabilities.canNext || state.remoteLabel!=null)
-                    PlayerStep(state,model,appearance.motion,true,iconSize=29.dp)
+                    PlayerStep(state,model,appearance.motion,true,iconSize=29.dp,links=links)
                 else Spacer(Modifier.size(48.dp))
-                if (openQueue != null) PlayerButton(WaveIcons.Queue, queueLabel, appearance.motion,
-                    openQueue, foreground = muted, iconSize = 23.dp)
-                else Spacer(Modifier.size(48.dp))
+                if (!fit.separateActions) queueAction()
             }
         }
     }
-    // Only soften the player below the separate sheet window, never the queue text.
-    val behindQueue = if (LocalMiuix.current || !timing.decorative) Modifier else Modifier.graphicsLayer {
-        val progress=if(queueOpen && active && ownsQueue) amount.floatValue else 0f
+    // A queue is a child of this player, not a new route. A cancelled back swipe must
+    // put the same queue back, without also leaving the lyrics or closing the player.
+    val visible = active && queueOpen && ownsQueue
+    val curtain = backTransition(visible, false, active && ownsQueue, { queueOpen = false },
+        timing.travel(NightMotion.PAGE))
+    val slide = curtain.animateFloat({ tween(timing.duration(NightMotion.PAGE), easing = LinearEasing) },
+        label = "queue insertion") { if (it) 1f else 0f }
+    val visits = key(state.queueOwner, state.device?.id) { rememberSaveableStateHolder() }
+    val frostPlayer = !LocalMiuix.current && timing.decorative
+    val behindQueue = if (!frostPlayer) Modifier else Modifier.graphicsLayer {
+        val progress = slide.value
         if(android.os.Build.VERSION.SDK_INT>=31) {
             val px=15.dp.toPx()*progress
-            renderEffect=if(px<.5f)null else androidx.compose.ui.graphics.BlurEffect(px,px,androidx.compose.ui.graphics.TileMode.Clamp)
+            // The outer buttons touch the content bounds. Never extend their bright
+            // rims into horizontal streaks while the queue comes and goes.
+            renderEffect = transparentEdgeBlur(px)
         } else alpha=1f-.65f*progress
     }
     val chrome = rememberPlayerChrome(active && !(queueOpen && ownsQueue))
-    BoxWithConstraints(Modifier.fillMaxSize().then(chrome.surface).padding(horizontal = 16.dp)) {
+    val present = visible || slide.value > 0f
+    // Keep the first down even if the header has faded. The actual lyric list
+    // owns scrolling; the header and the outer margins can still dismiss it.
+    val pull = if (active && !present) links.pull else Modifier
+    BoxWithConstraints(Modifier.fillMaxSize().then(pull).then(chrome.surface).padding(horizontal = 16.dp)) {
         val split = useQueueRail(tablet, maxWidth.value, maxHeight.value)
-        val panel = (maxWidth * .34f).coerceIn(312.dp, 416.dp)
-        val visible = active && queueOpen && ownsQueue
-        val reveal by animateFloatAsState(if (visible && split) 1f else 0f,
-            timing.travel(NightMotion.PAGE), label = "queue insertion")
+        val panel = if (split) (maxWidth * .34f).coerceIn(312.dp, 416.dp)
+            else minOf((maxWidth - 8.dp).coerceAtLeast(0.dp), 416.dp)
         // One progress value drives both edges. Keep the player in the same composition
         // and in its wide layout even when the reduced pane is narrower than its height.
         BoxWithConstraints(Modifier.fillMaxSize()
-            .padding(end = if (split) (panel + 18.dp) * reveal else 0.dp)
+            .padding(end = if (split) (panel + 18.dp) * slide.value else 0.dp)
+            .then(if (!split && present) Modifier.clearAndSetSemantics {} else Modifier)
             .then(if (split) Modifier else behindQueue)) {
-            val wide = (split || maxWidth > maxHeight) && maxWidth >= 536.dp
+            val wide = split || (maxWidth > maxHeight && maxWidth >= 428.dp)
             val roomy = tablet && maxWidth >= 568.dp && maxHeight >= 500.dp
-            val bottomPadding = if (!split && maxHeight >= 560.dp && maxHeight > maxWidth) 64.dp else 12.dp
+            val hidden = playerFace(appearance.hideArt, actions.lyrics, showLyrics) == PlayerFace.Hidden
+            val handset = !tablet && wide && maxWidth >= 560.dp && maxHeight >= 244.dp
+            // Only corner buttons can float beside the artwork. Device/origin labels still
+            // own a real row. Neither the sleeping toolbar nor a wake tap reflows the panes.
+            val floating = handset && !hidden && actions.devices == null
+            val arrival = rememberPaneArrival(Triple(wide, roomy, handset), wide, active && !links.busy && !present)
+            val sleevePane = arrival.pane(leading = true)
+            val buttonPane = arrival.pane(leading = false)
+            val shortWide = wide && !roomy && maxHeight < 400.dp
+            val bottomPadding = when {
+                !split && maxHeight >= 560.dp && maxHeight > maxWidth -> 64.dp
+                maxHeight < 300.dp || shortWide -> 4.dp
+                else -> 12.dp
+            }
+            val topPadding = if (maxHeight < 300.dp || shortWide) 0.dp else 4.dp
+            val headerHeight = 48.dp
             Column(Modifier.align(Alignment.TopCenter).widthIn(max = when {
                 wide && roomy -> 1000.dp
                 wide -> 880.dp
                 roomy -> 600.dp
                 else -> 480.dp
             })
-                .fillMaxSize().padding(top = 4.dp, bottom = bottomPadding)) {
-                Box(Modifier.fillMaxWidth().then(chrome.header), contentAlignment = Alignment.Center) {
-                    // Reserve the same space at both ends, even with two actions on the right.
-                    if (actions.devices != null) {
-                        val inset = if (onFocus != null) 104.dp else 48.dp
-                        val origin = if (state.standbyLabel==null) actions.origin?.invoke(track) else null
-                        Column(Modifier.padding(horizontal = inset).fillMaxWidth(),
-                            horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text(origin?.let { displayLabel("来自 ")+it.label+"  ›" } ?: state.standbyLabel?.let { displayLabel(it) } ?: actions.source,
-                                (if (origin != null) Modifier.waveClick("查看播放来源", origin.open) else Modifier).padding(vertical=3.dp),
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            state.remoteLabel?.let { device ->
-                                Text((if (state.playing) displayLabel("播放中") else displayLabel("已暂停")) + " · " + device, Modifier.padding(vertical=3.dp),fontSize=12.sp,
-                                    maxLines=1, overflow=TextOverflow.Ellipsis)
+                .fillMaxSize().padding(top = if (floating) 0.dp else topPadding,
+                    bottom = if (floating) 0.dp else bottomPadding),
+                verticalArrangement = Arrangement.spacedBy(if (floating) -headerHeight else 0.dp)) {
+                Box(Modifier.fillMaxWidth().then(links.header)) {
+                    Box(Modifier.fillMaxWidth().then(chrome.header), contentAlignment = Alignment.Center) {
+                        // Reserve the same space at both ends, even with two actions on the right.
+                        if (actions.devices != null) {
+                            val inset = if (onFocus != null) 104.dp else 48.dp
+                            val origin = if (state.standbyLabel==null) actions.origin?.invoke(track) else null
+                            Column(Modifier.padding(horizontal = inset).fillMaxWidth(),
+                                horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text(origin?.let { displayLabel("来自 ")+it.label+"  ›" } ?: state.standbyLabel?.let { displayLabel(it) } ?: actions.source,
+                                    (if (origin != null) Modifier.waveClick("查看播放来源", origin.open) else Modifier).padding(vertical=3.dp),
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                state.remoteLabel?.let { device ->
+                                    Text((if (state.playing) displayLabel("播放中") else displayLabel("已暂停")) + " · " + device, Modifier.padding(vertical=3.dp),fontSize=12.sp,
+                                        maxLines=1, overflow=TextOverflow.Ellipsis)
+                                }
                             }
                         }
-                    }
-                    Box(Modifier.align(Alignment.CenterStart)) {
-                        PlayerButton(WaveIcons.Down, "收起播放页", appearance.motion, close, background = quietFill)
-                    }
-                    Row(Modifier.align(Alignment.CenterEnd), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (actions.devices != null) {
-                            PlayerButton(Icons.Default.Devices, "切换播放设备", appearance.motion, actions.devices,
-                                background = quietFill, foreground = accent)
-                        } else if (actions.lyrics) {
-                            PlayerButton(if (showLyrics) WaveIcons.Album else WaveIcons.Lyrics,
-                                if (showLyrics) (if(appearance.hideArt) "隐藏歌词" else "显示封面") else "显示歌词",
-                                appearance.motion, { showLyrics = !showLyrics },
-                                background = if (showLyrics) selectedFill else quietFill,
-                                foreground = if (showLyrics) accent else scheme.onBackground)
+                        Box(Modifier.align(Alignment.CenterStart)) {
+                            PlayerButton(WaveIcons.Down, "收起播放页", appearance.motion,
+                                { if (present) queueOpen = false else close() }, background = quietFill)
                         }
-                        if (onFocus != null) PlayerButton(WaveIcons.Fullscreen, "进入专注页", appearance.motion, onFocus,
-                            background = quietFill)
+                        Row(Modifier.align(Alignment.CenterEnd).then(links.transport).then(links.landing(1f, .40f)),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (actions.devices != null) {
+                                PlayerButton(Icons.Default.Devices, "切换播放设备", appearance.motion, actions.devices,
+                                    background = quietFill, foreground = accent)
+                            } else if (actions.lyrics) {
+                                PlayerButton(if (showLyrics) WaveIcons.Album else WaveIcons.Lyrics,
+                                    if (showLyrics) (if(appearance.hideArt) "隐藏歌词" else "显示封面") else "显示歌词",
+                                    appearance.motion, { showLyrics = !showLyrics },
+                                    background = if (showLyrics) selectedFill else quietFill,
+                                    foreground = if (showLyrics) accent else scheme.onBackground)
+                            }
+                            if (onFocus != null) PlayerButton(WaveIcons.Fullscreen, "进入专注页", appearance.motion, onFocus,
+                                background = quietFill)
+                        }
                     }
+                    // The first tap wakes the row at its resting position, not offscreen.
                     if (chrome.hidden) SleepingHeaderShield()
                 }
-                if (wide && playerFace(appearance.hideArt, actions.lyrics, showLyrics) == PlayerFace.Hidden) {
-                    Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                        controls(Modifier.widthIn(max = 560.dp).fillMaxWidth())
+                BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+                    val fit = playerControlFit(maxWidth.value, maxHeight.value, wide, hidden)
+                    if (wide && hidden) {
+                        controls(Modifier.align(Alignment.Center).then(buttonPane), fit)
+                    } else if (handset) {
+                        // Centre the pair in the safe window, not in the space below the
+                        // toolbar. Keep the first 48dp clear on the leading side, and
+                        // keep the title/heart below the two trailing buttons.
+                        val edge = 56.dp
+                        val room = maxWidth - edge * 2 - 16.dp
+                        val clearance = if (floating) headerHeight + 8.dp else 0.dp
+                        val right = PlayerControlFit((room.value * .535f).coerceIn(266f, 376f),
+                            (maxHeight - clearance).value, phoneWide = true)
+                        val top = with(androidx.compose.ui.platform.LocalDensity.current) { clearance.roundToPx() }
+                        val center = Alignment.Vertical { child, total -> maxOf(top, (total - child) / 2) }
+                        Row(Modifier.fillMaxSize().padding(horizontal = edge),
+                            horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                            artwork(Modifier.weight(1f).fillMaxHeight().then(sleevePane))
+                            controls(Modifier.align(center).then(buttonPane), right)
+                        }
+                    } else if (wide) {
+                        Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            artwork(Modifier.weight(1f).fillMaxHeight().then(sleevePane))
+                            controls(buttonPane, fit)
+                        }
+                    } else {
+                        Column(Modifier.fillMaxSize()) {
+                            artwork(Modifier.weight(1f).fillMaxWidth().then(sleevePane))
+                            controls(buttonPane, fit)
+                        }
                     }
-                } else if (wide) {
-                    Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalAlignment = Alignment.CenterVertically) {
-                        artwork(Modifier.weight(1f).fillMaxHeight())
-                        controls(Modifier.weight(1f))
-                    }
-                } else {
-                    artwork(Modifier.weight(1f).fillMaxWidth())
-                    controls(Modifier.fillMaxWidth())
                 }
             }
         }
-        if (queue != null && active && ownsQueue) {
-            if (split && (visible || reveal > 0f)) {
-                androidx.activity.compose.BackHandler(visible) { queueOpen = false }
-                Box(Modifier.align(Alignment.CenterEnd).width(panel).fillMaxHeight()
-                    .padding(vertical = 12.dp).graphicsLayer {
-                        translationX = (size.width + 24.dp.toPx()) * (1f - reveal)
-                        alpha = (reveal * 2f).coerceAtMost(1f)
-                    }) {
-                    CompositionLocalProvider(LocalInlineQueue provides true) {
+        if (queue != null && active && ownsQueue && present) {
+            // The wide rail makes room for itself. On a small screen the same glass
+            // panel floats above the player, without resizing the cover or transport.
+            if (!split) Box(Modifier.matchParentSize().graphicsLayer { alpha = slide.value }
+                // The blurred player already supplies the backdrop. Keep only one
+                // rounded outline (the queue), without a second dark inset behind it.
+                .then(if (frostPlayer) Modifier else Modifier.background(Color.Black.copy(alpha = .12f), waveShape(28.dp)))
+                .clickable(interactionSource = null, indication = null) { queueOpen = false }
+                .clearAndSetSemantics {})
+            Box(Modifier.align(Alignment.CenterEnd).width(panel).fillMaxHeight()
+                .padding(vertical = 12.dp).graphicsLayer {
+                    translationX = (size.width + 24.dp.toPx()) * (1f - slide.value)
+                    alpha = (slide.value * 2f).coerceIn(0f, 1f)
+                }.testTag("queue-panel").pageInput(visible)
+                // Blank space within the surface must not hit the dismiss scrim behind it.
+                .pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } }) {
+                CompositionLocalProvider(LocalInlineQueue provides true) {
+                    visits.SaveableStateProvider("queue") {
                         queue { queueOpen = false }
                     }
-                }
-            } else if (!split && visible) {
-                CompositionLocalProvider(LocalQueueAmount provides amount) {
-                    queue { queueOpen = false }
                 }
             }
         }
@@ -425,9 +615,14 @@ internal class PendingScrub(val target: Long) {
     }
 }
 
-@Composable private fun PlayerTimeline(track: Track, state: Playing, model: PlayerPort, accent: Color, rail: Boolean = false) = key(track.id, state.device?.id, state.capabilities.canSeek) {
+@Composable private fun bufferedUntil(model: PlayerPort, id: String): Long =
+    (model as? PlayerModel)?.playbackBuffer?.collectAsStateWithLifecycle()?.value
+        ?.takeIf { it.track == id }?.untilMs ?: 0L
+
+@Composable private fun PlayerTimeline(track: Track, state: Playing, model: PlayerPort, accent: Color,
+                                     links: PlayerLinks, rail: Boolean = false, phoneWide: Boolean = false) = key(track.id, state.device?.id, state.capabilities.canSeek) {
     val position by model.position.collectAsStateWithLifecycle()
-    val duration = state.duration.takeIf { it > 0 } ?: track.duration.coerceAtLeast(1)
+    val duration = state.duration.takeIf { it > 0 } ?: track.duration.coerceAtLeast(0)
     var preview by remember { mutableStateOf<Long?>(null) }
     var pendingSeek by remember { mutableStateOf<PendingScrub?>(null) }
     val isPlaying by rememberUpdatedState(state.playing)
@@ -444,36 +639,72 @@ internal class PendingScrub(val target: Long) {
         if (pendingSeek === request) pendingSeek = null
     }
     val displayedPosition = preview ?: pendingSeek?.target ?: position
+    val startOfDrag = remember(preview != null) { pendingSeek?.target ?: position }
+    // The old buffer end says nothing about availability at a just-requested seek target.
+    val buffered = if (pendingSeek == null && preview == null) bufferedUntil(model, track.id) else 0L
     GlowSeekBar(displayedPosition, duration, state.playing && pendingSeek == null,
         seek = { pendingSeek = PendingScrub(it); model.seek(it) },
         accent = accent, onPreview = { preview = it }, buffering = state.buffering && pendingSeek == null, canSeek = state.capabilities.canSeek,
-        modifier = Modifier.graphicsLayer(), compact = rail)
-    if (!rail) TimelineLabels(track, displayedPosition / 1000L, duration, model.actions.album)
-}
-
-@Composable internal fun TimelineLabels(track: Track, second: Long, duration: Long, album:((Track)->Unit)?) {
-    val timeColor = MaterialTheme.colorScheme.onBackground.copy(alpha = .74f)
-    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text(remember(second) { clock(second * 1000L) },
-                fontSize = 11.sp, color = timeColor, maxLines = 1)
-            Text(remember(duration / 1000) { clock(duration) }, fontSize = 11.sp, color = timeColor, maxLines = 1)
-        }
-        if (track.sourceId.startsWith(QQ_PREFIX)) {
-            QqQualityChip(track)
-            return@Box
-        }
-        val label=track.format.ifBlank { track.album }
-        if (label.isNotBlank()) {
-            val link=album!=null && track.format.isBlank()
-            Text(if(link) "$label  ›" else label, fontSize = 11.sp, color = timeColor, maxLines = 1,
-                overflow = TextOverflow.Ellipsis, modifier = Modifier.fillMaxWidth(.55f)
-                    .then(if(link) Modifier.waveClick("查看专辑"){album?.invoke(track)}.padding(vertical=5.dp) else Modifier),
-                textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+        modifier = links.timeline(track.id, rail).graphicsLayer().playerPullExclusion(), compact = rail, buffered = buffered)
+    if (!rail) {
+        val cache = trackCacheLabel(model, track)
+        Box(Modifier.fillMaxWidth().then(links.landing(0f, .74f))) {
+            TimelineLabels(track, displayedPosition / 1000L, duration, model.actions.album,
+                cache, preview?.let { it - startOfDrag }, accent, phoneWide)
         }
     }
 }
-@Composable private fun PlayerLyrics(track: Track, appearance: Appearance, model: PlayerPort, accent: Color, canSeek: Boolean) {
+
+@Composable internal fun TimelineLabels(track: Track, second: Long, duration: Long, album:((Track)->Unit)?) {
+    TimelineLabels(track, second, duration, album, null, null, MaterialTheme.colorScheme.primary)
+}
+
+@Composable private fun TimelineLabels(track: Track, second: Long, duration: Long, album: ((Track) -> Unit)?,
+                                       cache: String?, delta: Long?, accent: Color, phoneWide: Boolean = false) {
+    val timeColor = MaterialTheme.colorScheme.onBackground.copy(alpha = .74f)
+    val clockSize = if (phoneWide) 12.sp else 11.sp
+    val lift = animateFloatAsState(if (delta == null) 0f else 1f,
+        LocalNightMotion.current.transition(150), label = "seek readout")
+    // Measure the clocks first. The middle can use all remaining space for cache/album
+    // without covering a long elapsed time when font scaling is enabled.
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(remember(second) { clock(second * 1000L) },
+            fontSize = clockSize, color = if (delta == null) timeColor else accent, maxLines = 1,
+            modifier = Modifier.graphicsLayer {
+                transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0f, .5f)
+                scaleX = 1f + .18f * lift.value
+                scaleY = scaleX
+                translationY = -2.dp.toPx() * lift.value
+            })
+        Box(Modifier.weight(1f).padding(horizontal = 10.dp), contentAlignment = Alignment.Center) {
+            // Keep the original centre measured (the QQ chip has a 48dp touch target).
+            // Replacing it with a single time label would move the track under a held finger.
+            Box(Modifier.fillMaxWidth().pageInput(delta == null)
+                .graphicsLayer { alpha = 1f - lift.value }, contentAlignment = Alignment.Center) {
+                if (track.sourceId.startsWith(QQ_PREFIX)) {
+                    QqQualityChip(track)
+                } else {
+                    val label = listOfNotNull(cache, track.format.ifBlank { track.album }.takeIf { it.isNotBlank() })
+                        .joinToString(" · ")
+                    val link = album != null && track.format.isBlank() && track.album.isNotBlank()
+                    if (label.isNotBlank()) Text(if (link) "$label  ›" else label,
+                        fontSize = clockSize, color = timeColor, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        modifier = if (link) Modifier.waveClick("查看专辑") { album?.invoke(track) }
+                            .padding(vertical = 5.dp) else Modifier)
+                }
+            }
+            if (delta != null) {
+                val seconds = delta / 1000L
+                Text(remember(seconds) { (if (seconds < 0) "−" else "+") + clock(kotlin.math.abs(seconds) * 1000) },
+                    color = accent, fontWeight = FontWeight.SemiBold, fontSize = 11.sp, maxLines = 1,
+                    modifier = Modifier.graphicsLayer { alpha = lift.value })
+            }
+        }
+        Text(remember(duration / 1000) { clock(duration) }, fontSize = clockSize, color = timeColor, maxLines = 1)
+    }
+}
+@Composable private fun PlayerLyrics(track: Track, appearance: Appearance, model: PlayerPort, accent: Color,
+                                    canSeek: Boolean, reveal: androidx.compose.runtime.State<Float>? = null) {
     val account = (model as? PlayerModel)?.app?.qqMusic
     val online = account != null && track.sourceId.startsWith(QQ_PREFIX) && track.lyrics.isBlank()
     var attempt by remember(track.id) { mutableIntStateOf(0) }
@@ -502,12 +733,12 @@ internal class PendingScrub(val target: Long) {
     }
     val lines = parsed.orEmpty()
     if (lines.isEmpty()) {
-        Box(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), contentAlignment = Alignment.Center) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             when {
                 loading || parsed == null -> Text(word(R.string.qq_lrc_load), fontSize = 17.sp)
                 failed -> WaveTextButton({ attempt++ }) { Text(word(R.string.qq_lrc_retry)) }
-                else -> Text(Lyrics.original(input).ifBlank { displayLabel("暂未读取到歌词") },
-                    fontSize = 18.sp, lineHeight = 30.sp)
+                else -> StillLyricText(androidx.compose.ui.text.AnnotatedString(
+                    Lyrics.original(input).trim().ifBlank { displayLabel("暂未读取到歌词") }))
             }
         }
         return
@@ -531,23 +762,56 @@ internal class PendingScrub(val target: Long) {
         }
     }
     key(track.id, input) {
-        TideLyrics(lines, fine ?: coarse, track.duration, appearance, accent, canSeek) { model.seek(it) }
+        TideLyrics(lines, fine ?: coarse, track.duration, appearance, accent, canSeek, reveal) { model.seek(it) }
     }
 }
 
-private fun lyricBlur(radius: Float): androidx.compose.ui.graphics.RenderEffect? =
+// A notice is not a one-row scrolling timeline. Keep long, untimed text readable
+// without installing a browse gesture or a seek action on a short message.
+@Composable private fun StillLyricText(text: androidx.compose.ui.text.AnnotatedString) {
+    BoxWithConstraints(Modifier.fillMaxSize().padding(horizontal = 14.dp), contentAlignment = Alignment.Center) {
+        var overflow by remember(text.text, maxWidth, maxHeight, androidx.compose.ui.platform.LocalDensity.current) {
+            mutableStateOf(false)
+        }
+        val scroll = if (overflow) Modifier.verticalScroll(rememberScrollState()) else Modifier
+        Text(text, scroll, fontSize = 18.sp, lineHeight = 30.sp,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+            onTextLayout = { if (it.didOverflowHeight) overflow = true })
+    }
+}
+
+private fun transparentEdgeBlur(radius: Float): androidx.compose.ui.graphics.RenderEffect? =
     if (android.os.Build.VERSION.SDK_INT >= 31 && radius > .25f)
         androidx.compose.ui.graphics.BlurEffect(radius, radius, androidx.compose.ui.graphics.TileMode.Decal)
     else null
 
 @Composable internal fun TideLyrics(lines: List<LyricLine>, position: Long, duration: Long,
     appearance: Appearance, accent: Color, canSeek: Boolean, seek: (Long) -> Unit) {
+    TideLyrics(lines, position, duration, appearance, accent, canSeek, reveal = null, seek = seek)
+}
+
+@Composable internal fun TideLyrics(lines: List<LyricLine>, position: Long, duration: Long,
+    appearance: Appearance, accent: Color, canSeek: Boolean, reveal: androidx.compose.runtime.State<Float>? = null,
+    seek: (Long) -> Unit) {
     val lyricPosition = position + appearance.lyricOffset
+    val timeline = remember(lines) { hasLyricTimeline(lines) }
     val active = Lyrics.active(lines, lyricPosition)
     val timing = LocalNightMotion.current
     val textColor = MaterialTheme.colorScheme.onBackground
     val glowRadius = with(androidx.compose.ui.platform.LocalDensity.current) { 5.dp.toPx() }
     val scroll = rememberLazyListState(initialFirstVisibleItemIndex = active.coerceAtLeast(0))
+    val window = androidx.compose.ui.platform.LocalConfiguration.current
+    val shortLandscape = !LocalTablet.current && window.screenWidthDp > window.screenHeightDp
+    // Read only from graphics layers. The list measures a wrapped row once, not on each focus frame.
+    val cursor = remember(scroll, shortLandscape) {
+        derivedStateOf {
+            val first = scroll.firstVisibleItemIndex
+            val info = scroll.layoutInfo
+            val height = info.visibleItemsInfo.firstOrNull { it.index == first }?.size ?: 0
+            val inset = if (shortLandscape) lyricCenterInset(height, info.viewportSize.height, info.beforeContentPadding) else 0
+            lyricScrollCursor(first, scroll.firstVisibleItemScrollOffset - inset, height - inset)
+        }
+    }
     val hasTranslation = remember(lines) { lines.any { it.translation.isNotBlank() } }
     val hasRomanization = remember(lines) { lines.any { it.romanization.isNotBlank() } }
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -555,123 +819,192 @@ private fun lyricBlur(radius: Float): androidx.compose.ui.graphics.RenderEffect?
     var translation by remember { mutableStateOf(settings.getBoolean("translation", true)) }
     var romanization by remember { mutableStateOf(settings.getBoolean("romanization", !hasTranslation)) }
     val dragging by scroll.interactionSource.collectIsDraggedAsState()
-    var browsing by remember { mutableStateOf(false) }
-    LaunchedEffect(dragging, browsing) {
+    var browsing by remember(timeline) { mutableStateOf(false) }
+    LaunchedEffect(dragging, browsing, timeline) {
+        if (!timeline) return@LaunchedEffect
         if (dragging) browsing = true
         else if (browsing) {
-            snapshotFlow { scroll.isScrollInProgress }.first { !it }
-            kotlinx.coroutines.delay(3500)
+            // A fling can start after the drag has ended. Count idle time only while at rest.
+            val moving = snapshotFlow { scroll.isScrollInProgress }
+            do {
+                moving.first { !it }
+            } while (withTimeoutOrNull(3500L) { moving.first { it } } == true)
             browsing = false
         }
     }
     val motion = appearance.motion && timing.enabled
-    LaunchedEffect(active, translation, romanization, browsing, dragging, motion) {
-        if (browsing || dragging) return@LaunchedEffect
-        val target = active.coerceAtLeast(0)
-        val delta = scroll.layoutInfo.visibleItemsInfo.firstOrNull { it.index == target }?.offset
-        if (!motion) scroll.scrollToItem(target)
-        else if (delta == null) scroll.animateScrollToItem(target)
-        else scroll.animateScrollBy(delta.toFloat(), spring(dampingRatio = .93f, stiffness = 156f))
+    val decorative = motion && timing.decorative && !appearance.lightMotion
+    val manual = browsing || dragging
+    val showResume = timeline && browsing && !dragging
+    val hasLayers = hasTranslation || hasRomanization
+    // Share one small, static GPU effect across visible rows. Light/low-RAM devices
+    // and pre-Android 12 keep the existing alpha treatment without software blur.
+    val soften = timeline && appearance.lyricNeighborBlur && !timing.light && !appearance.lightMotion
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val neighborBlur = remember(soften, density) {
+        if (soften) transparentEdgeBlur(with(density) { .85.dp.toPx() }) else null
     }
     Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
         BoxWithConstraints(Modifier.fillMaxWidth().weight(1f).padding(vertical = 8.dp)) {
-            val compact = maxHeight < 245.dp || maxWidth < 300.dp
+            if (!timeline) {
+                val rows = remember(lines) { lines.filter { it.text.isNotBlank() } }
+                val marked = rows.singleOrNull()?.highlightedWord(lyricPosition)
+                val fallback = if (rows.isEmpty()) displayLabel("暂未读取到歌词") else ""
+                val text = remember(rows, marked, translation, romanization, textColor, accent, fallback) {
+                    androidx.compose.ui.text.buildAnnotatedString {
+                        append(fallback)
+                        rows.forEachIndexed { i, row ->
+                            if (i > 0) append('\n')
+                            append(lyricLineText(row, marked, textColor, accent))
+                            if (romanization && row.romanization.isNotBlank()) append("\n" + row.romanization)
+                            if (translation && row.translation.isNotBlank()) append("\n" + row.translation)
+                        }
+                    }
+                }
+                StillLyricText(text)
+                return@BoxWithConstraints
+            }
+            val compact = shortLandscape || maxHeight < 245.dp || maxWidth < 300.dp
             val lyricStyle = LocalTextStyle.current.copy(fontSize = if (compact) 18.sp else 22.sp,
                 lineHeight = if (compact) 24.sp else 30.sp, fontWeight = FontWeight.Medium)
-            val side = if (maxHeight >= 430.dp) 2 else 1
-            val slot = minOf(maxHeight / (side * 2 + 1), if (LocalTablet.current) 124.dp else 104.dp)
-            // A minimum, not a fixed row height: long originals and companion lines can wrap.
-            LazyColumn(state = scroll, modifier = Modifier.fillMaxWidth().height(slot * (side * 2 + 1)).align(Alignment.Center),
-                contentPadding = PaddingValues(top = slot * side, bottom = slot * (side + 1))) {
+            val side = lyricSideRows(maxHeight.value)
+            // A landscape phone has room for more than three short cues. Keep the
+            // complete pane scrollable and let translations/wrapping grow each row.
+            val slot = if (shortLandscape) minOf(48.dp, maxHeight)
+                else if (side == 0) maxHeight
+                else minOf(maxHeight / (side * 2 + 1), if (LocalTablet.current) 124.dp else 104.dp)
+            val viewport = if (shortLandscape) maxHeight else slot * (side * 2 + 1)
+            val top = (viewport - slot) / 2
+            LaunchedEffect(active, translation, romanization, manual, motion, decorative,
+                shortLandscape, viewport, maxWidth) {
+                if (manual) return@LaunchedEffect
+                val target = active.coerceAtLeast(0)
+                fun deltaToCue(): Int? {
+                    val info = scroll.layoutInfo
+                    val cue = info.visibleItemsInfo.firstOrNull { it.index == target } ?: return null
+                    return cue.offset + if (shortLandscape)
+                        lyricCenterInset(cue.size, info.viewportSize.height, info.beforeContentPadding) else 0
+                }
+                // A distant seek must first bring the row into measurement.
+                val delta = deltaToCue() ?: run {
+                    if (decorative) scroll.animateScrollToItem(target) else scroll.scrollToItem(target)
+                    deltaToCue() ?: return@LaunchedEffect
+                }
+                if (delta != 0) {
+                    if (motion) scroll.animateScrollBy(delta.toFloat(),
+                        if (decorative) spring(dampingRatio = .93f, stiffness = 156f) else timing.transition(NightMotion.FAST))
+                    else scroll.scroll { scrollBy(delta.toFloat()) }
+                }
+            }
+            // Use the layer controls' row when present. Otherwise trim only the bottom
+            // of the list so showing the action doesn't resize or shift the cues.
+            val footer = if (showResume && !hasLayers) minOf(48.dp, maxHeight) else 0.dp
+            val trim = (footer - (maxHeight - viewport) / 2).coerceAtLeast(0.dp)
+            LazyColumn(state = scroll, modifier = Modifier.fillMaxWidth().height(viewport).align(Alignment.Center)
+                .padding(bottom = trim),
+                contentPadding = PaddingValues(top = top, bottom = if (side == 0 && !shortLandscape) 0.dp else top + slot)) {
                 items(lines.size, key = { it }) { index ->
                     val line = lines[index]
                     val current = index == active
-                    val emphasis by animateFloatAsState(if (current) 1f else 0f,
-                        timing.transition(260), label = "lyric emphasis")
                     val tap = if (canSeek) Modifier.waveClick {
                         browsing = false
                         seek((line.time - appearance.lyricOffset).coerceAtLeast(0))
                     } else Modifier
-                    val distance = if (browsing || dragging || active < 0) 0 else kotlin.math.abs(index - active)
-                    val soften by animateFloatAsState(if (timing.decorative) (distance - 1).coerceIn(0, 3).toFloat() else 0f,
-                        timing.transition(300), label = "lyric focus")
-                    Column(Modifier.fillMaxWidth().heightIn(min = slot).then(tap).padding(vertical = 8.dp, horizontal = 6.dp)
+                    Column(Modifier.fillMaxWidth().heightIn(min = slot).then(tap)
+                        .padding(vertical = if (shortLandscape) 4.dp else 8.dp, horizontal = if (shortLandscape) 12.dp else 6.dp)
                         .graphicsLayer {
+                            val frame = lyricFocusFrame(index, active,
+                                if (decorative && !manual) cursor.value else active.toFloat(),
+                                if (decorative) reveal?.value ?: 1f else 1f, decorative, manual)
+                            compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.ModulateAlpha
+                            renderEffect = if (shouldBlurLyric(index, active, manual, neighborBlur != null))
+                                neighborBlur else null
                             transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0f, .5f)
-                            scaleX = .955f + .045f * emphasis
-                            scaleY = scaleX
-                            alpha = 1f - .12f * soften
-                            renderEffect = lyricBlur(.65.dp.toPx() * soften)
+                            scaleX = frame.scale
+                            scaleY = frame.scale
+                            translationX = frame.xDp.dp.toPx()
+                            translationY = frame.yDp.dp.toPx()
+                            alpha = frame.alpha
                         },
                         verticalArrangement = Arrangement.Center) {
                         val marked = if (current) line.highlightedWord(lyricPosition) else null
                         val display = remember(line, marked, textColor, accent) {
-                            androidx.compose.ui.text.buildAnnotatedString {
-                                append(line.text.ifBlank { "♪" })
-                                if (marked != null) {
-                                    addStyle(androidx.compose.ui.text.SpanStyle(
-                                        color = androidx.compose.ui.graphics.lerp(textColor, accent, .78f)
-                                    ), marked.from, marked.until)
-                                    if (marked.until < line.text.length) addStyle(
-                                        androidx.compose.ui.text.SpanStyle(color = textColor.copy(alpha = .56f)),
-                                        marked.until, line.text.length)
-                                }
-                            }
+                            lyricLineText(line, marked, textColor, accent)
                         }
-                        Text(display, color = textColor.copy(alpha = if (browsing) .88f else .65f + .35f * emphasis),
-                            style = lyricStyle.copy(shadow = if (appearance.lyricGlow && emphasis > 0f)
-                                androidx.compose.ui.graphics.Shadow(accent.copy(alpha = .42f * emphasis), blurRadius = glowRadius)
+                        Text(display, color = textColor,
+                            style = lyricStyle.copy(shadow = if (appearance.lyricGlow && current && !manual)
+                                androidx.compose.ui.graphics.Shadow(accent.copy(alpha = .42f), blurRadius = glowRadius)
                                 else null))
                         if (romanization && line.romanization.isNotBlank()) {
                             Text(line.romanization, fontSize = 13.sp, lineHeight = 18.sp,
-                                color = textColor.copy(alpha = .36f + .38f * emphasis))
+                                color = textColor.copy(alpha = .74f))
                         }
                         if (translation && line.translation.isNotBlank()) {
-                            val companion by animateFloatAsState(if (current) 1f else 0f,
-                                if (motion) tween(260, if (current) 95 else 0) else snap(), label = "translation")
                             Text(line.translation, fontSize = if (compact) 14.sp else 16.sp, lineHeight = 21.sp,
-                                color = textColor.copy(alpha = if (browsing) .76f else .38f + .5f * companion))
+                                color = textColor.copy(alpha = .86f))
                         }
                         if (appearance.lyricProgress) {
                             val end = lines.getOrNull(index + 1)?.time ?: duration
-                            val progress = if (current || emphasis > 0f) Lyrics.progress(line, end, lyricPosition) else 0f
-                            val fill by animateFloatAsState(progress,
-                                if (motion && line.words.isEmpty()) tween(230, easing = LinearEasing) else snap(),
-                                label = "lyric progress")
+                            val progress = if (current) Lyrics.progress(line, end, lyricPosition) else 0f
+                            val fill = if (current && motion && line.words.isEmpty())
+                                animateFloatAsState(progress, tween(timing.duration(230), easing = LinearEasing),
+                                    label = "lyric progress") else null
                             Spacer(Modifier.height(5.dp))
                             Canvas(Modifier.width(72.dp).height(2.dp)) {
-                                if (emphasis > 0f) {
+                                if (current) {
+                                    val fraction = fill?.value ?: progress
                                     val start = Offset(0f, center.y)
-                                    drawLine(textColor.copy(alpha = .15f * emphasis), start,
+                                    drawLine(textColor.copy(alpha = .15f), start,
                                         Offset(size.width, center.y), size.height, StrokeCap.Round)
-                                    if (fill > 0f) drawLine(accent.copy(alpha = emphasis), start,
-                                        Offset(size.width * fill, center.y), size.height, StrokeCap.Round)
+                                    if (fraction > 0f) drawLine(accent, start,
+                                        Offset(size.width * fraction, center.y), size.height, StrokeCap.Round)
                                 }
                             }
                         }
                     }
                 }
             }
-            if (browsing && !dragging) {
-                Surface(modifier = Modifier.align(Alignment.BottomEnd), shape = androidx.compose.foundation.shape.CircleShape,
-                    color = MaterialTheme.colorScheme.surface.copy(alpha = .94f)) {
-                    WaveTextButton({ browsing = false }) {
-                        Text(if (language().current == Language.ZH) "回到当前歌词" else "Now singing")
-                    }
-                }
+            if (showResume && !hasLayers) {
+                ResumeLyrics(Modifier.align(Alignment.BottomCenter).height(footer)) { browsing = false }
             }
         }
-        if (hasTranslation || hasRomanization) {
-            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (hasTranslation) WaveFilterChip(translation, {
-                    translation = !translation
-                    settings.edit { putBoolean("translation", translation) }
-                }, { Text(word(R.string.lyric_translation)) })
-                if (hasRomanization) WaveFilterChip(romanization, {
-                    romanization = !romanization
-                    settings.edit { putBoolean("romanization", romanization) }
-                }, { Text(word(R.string.lyric_romanization)) })
+        if (hasLayers) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(Modifier.weight(1f, fill = false).horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (hasTranslation) WaveFilterChip(translation, {
+                        translation = !translation
+                        settings.edit { putBoolean("translation", translation) }
+                    }, { Text(word(R.string.lyric_translation)) })
+                    if (hasRomanization) WaveFilterChip(romanization, {
+                        romanization = !romanization
+                        settings.edit { putBoolean("romanization", romanization) }
+                    }, { Text(word(R.string.lyric_romanization)) })
+                }
+                if (showResume) ResumeLyrics(Modifier) { browsing = false }
             }
         }
     }
 }
+
+@Composable private fun ResumeLyrics(modifier: Modifier, onClick: () -> Unit) {
+    val ink = MaterialTheme.colorScheme.onBackground.copy(alpha = .9f)
+    Row(modifier.heightIn(min = 48.dp).waveClick(onClick = onClick).padding(horizontal = 8.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+        Icon(WaveIcons.Lyrics, contentDescription = null, modifier = Modifier.size(16.dp), tint = ink)
+        Text(if (language().current == Language.ZH) "回到当前歌词" else "Now singing",
+            color = ink, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+private fun lyricLineText(line: LyricLine, marked: LyricWord?, textColor: Color, accent: Color) =
+    androidx.compose.ui.text.buildAnnotatedString {
+        append(line.text.ifBlank { "♪" })
+        if (marked != null) {
+            addStyle(androidx.compose.ui.text.SpanStyle(
+                color = androidx.compose.ui.graphics.lerp(textColor, accent, .78f)
+            ), marked.from, marked.until)
+            if (marked.until < line.text.length) addStyle(
+                androidx.compose.ui.text.SpanStyle(color = textColor.copy(alpha = .56f)), marked.until, line.text.length)
+        }
+    }

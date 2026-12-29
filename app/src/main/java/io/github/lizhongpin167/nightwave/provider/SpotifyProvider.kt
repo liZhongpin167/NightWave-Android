@@ -38,7 +38,6 @@ internal class SpotifyProvider(val controller: OrbitController) : MusicProvider,
     }
     override val blockedReason get() = with(controller) {
         when {
-            local && track?.playing == true -> "请先暂停本机播放，再切换音源"
             pending -> "请先完成或取消授权"
             accountBusy -> "正在处理操作，请稍后切换"
             else -> null

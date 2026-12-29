@@ -17,57 +17,97 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
+
+/** The service indexes raw songlist slots, including unavailable entries and repeated MIDs. */
+internal data class QQPlaylistPage(
+    val summary: MusicPlaylistSummary,
+    val tracks: List<MusicTrack>,
+    val rawCount: Int,
+    val total: Long?,
+    val hasMore: Boolean?,
+)
 
 class QQMusicPlaylistClient(
     private val sessionProvider: () -> QQMusicSession,
-    private val httpClient: OkHttpClient = com.lladlam.melox.core.network.MeloXHttpClient.shared,
+    httpClient: OkHttpClient = com.lladlam.melox.core.network.MeloXHttpClient.shared,
 ) {
+    // The private directory request carries the web session; never replay it at a redirect.
+    private val transport by lazy { httpClient.newBuilder().followRedirects(false).build() }
+
     suspend fun detail(
         playlist: MusicPlaylistSummary,
         page: Int = 1,
         pageSize: Int = 100,
-    ): MusicPlaylistDetail = withContext(Dispatchers.IO) {
-        // A suspend function alone does not move OkHttp.execute() off the caller's thread.
+    ): MusicPlaylistDetail {
+        val size = pageSize.coerceIn(1, 200)
+        val offset = (page.coerceAtLeast(1) - 1L) * size
+        if (offset > Int.MAX_VALUE - size) throw IOException("Invalid playlist offset")
+        val result = pageAt(playlist, offset.toInt(), size)
+        val total = result.total ?: playlist.trackCount?.toLong()
+        if (result.tracks.size != result.rawCount) {
+            if (playlist.dirId == 201) throw IOException("Incomplete QQ liked tracks")
+            android.util.Log.i("NightWaveQQ", "Entries missing track metadata: " + (result.rawCount - result.tracks.size))
+        }
+        if (offset == 0L && result.tracks.isEmpty() && (total ?: 0L) > 0L)
+            throw IOException("Missing first playlist page")
+        return MusicPlaylistDetail(
+            summary = result.summary,
+            tracks = result.tracks,
+            total = total,
+            hasMore = if (playlist.dirId == 201) result.hasMore else null,
+        )
+    }
+
+    /** Exact upstream offset. Neither a catalog estimate nor a filtered row count is a cursor. */
+    internal suspend fun pageAt(
+        playlist: MusicPlaylistSummary,
+        offset: Int,
+        pageSize: Int = 100,
+    ): QQPlaylistPage = withContext(Dispatchers.IO) {
         require(playlist.id.source == MusicSource.QQMusic)
-        val playlistId = playlist.id.value.toLongOrNull()
-            ?: throw IOException("QQ音乐歌单 ID 无效：${playlist.id.value}")
-        val safePage = page.coerceAtLeast(1)
-        val safeSize = pageSize.coerceIn(1, 200)
+        require(pageSize in 1..200 && offset in 0..(Int.MAX_VALUE - pageSize))
+        val liked = playlist.dirId == 201
+        // Likes belong to the current account's system directory, not a public diss.
+        val playlistId = if (liked) 0L else {
+            playlist.id.value.toLongOrNull()?.takeIf { it > 0 } ?: throw IOException("Invalid QQ playlist ID")
+        }
         val data = postMusicu(
             module = "music.srfDissInfo.DissInfo",
             method = "CgiGetDiss",
             param = JSONObject()
                 .put("disstid", playlistId)
-                .put("dirid", 0)
+                .put("dirid", if (liked) 201 else 0)
                 .put("tag", true)
-                .put("song_begin", (safePage - 1) * safeSize)
-                .put("song_num", safeSize)
+                .put("song_begin", offset)
+                .put("song_num", pageSize)
                 .put("userinfo", true)
                 .put("orderlist", true)
                 .put("onlysonglist", false),
         )
         val info = data.optJSONObject("dirinfo")
-        val summary = info?.let(::parseSummary) ?: playlist
-        val total = data.optLong("total_song_num", -1).takeIf { it >= 0 }
-            ?: playlist.trackCount?.toLong()
-        val songs = data.optJSONArray("songlist") ?: if (total == 0L) JSONArray()
+        val summary = info?.let(::parseSummary)?.copy(
+            id = playlist.id, dirId = playlist.dirId, isEditable = playlist.isEditable,
+        ) ?: playlist
+        val total = if (data.isNull("total_song_num")) null else {
+            data.opt("total_song_num")?.toString()?.toLongOrNull()?.takeIf { it >= 0L }
+                ?: throw IOException("Invalid playlist total")
+        }
+        val songs = data.optJSONArray("songlist")
+            ?: if (offset == 0 && total == 0L && data.isNull("songlist")) JSONArray()
             else throw IOException("Missing playlist entries")
         val tracks = buildList {
             for (index in 0 until songs.length()) {
                 songs.optJSONObject(index)?.let(::parseTrack)?.let(::add)
             }
         }
-        if (tracks.size != songs.length()) {
-            android.util.Log.i("NightWaveQQ", "Entries missing track metadata: " + (songs.length() - tracks.size))
+        val more = if (data.isNull("hasmore")) null else {
+            val flag = data.opt("hasmore")?.toString() ?: throw IOException("Missing playlist continuation")
+            flag.toBooleanStrictOrNull() ?: flag.toIntOrNull()?.let { it != 0 }
+                ?: throw IOException("Invalid playlist continuation")
         }
-        if (safePage == 1 && tracks.isEmpty() && (total ?: 0L) > 0L)
-            throw IOException("Missing first playlist page")
-        MusicPlaylistDetail(
-            summary = summary,
-            tracks = tracks,
-            total = total,
-        )
+        QQPlaylistPage(summary, tracks, songs.length(), total, more)
     }
 
     private fun parseSummary(item: JSONObject): MusicPlaylistSummary? {
@@ -87,10 +127,9 @@ class QQMusicPlaylistClient(
     }
 
     internal fun parseTrack(item: JSONObject): MusicTrack? {
-        val songMid = (item.opt("mid") as? String).orEmpty()
-            .ifBlank { item.optString("songmid") }
-            .ifBlank { item.optJSONObject("mid")?.optString("song").orEmpty() }
-        if (songMid.isBlank() || songMid == "null") return null
+        val songMid = sequenceOf(item.opt("mid"), item.opt("songmid"), item.optJSONObject("mid")?.opt("song"))
+            .filterIsInstance<String>().map { it.trim() }
+            .firstOrNull { it.isNotEmpty() && !it.equals("null", ignoreCase = true) } ?: return null
         val title = firstString(item, "name", "title", "songname").ifBlank { "未知歌曲" }
         val singers = item.optJSONArray("singer") ?: item.optJSONArray("singers") ?: JSONArray()
         val artists = buildList {
@@ -135,24 +174,40 @@ class QQMusicPlaylistClient(
 
     private fun postMusicu(module: String, method: String, param: JSONObject): JSONObject {
         val session = sessionProvider()
-        val gtk = hash33(session.musicKey)
+        val comm = if (param.getInt("dirid") == 201) {
+            // Web CgiGetDiss keeps type (used by collection edits) separate from songtype.
+            JSONObject().put("ct", 19).put("cv", 0).put("format", "json")
+                .put("chid", "10003505").put("tmeAppID", "qqmusic").apply {
+                    if (session.isLoggedIn) {
+                        val loginType = session.cookie.split(';').asReversed().firstNotNullOfOrNull {
+                            when (it.substringBefore('=').trim()) {
+                                "loginType", "login_type" -> it.substringAfter('=', "").trim().toIntOrNull()
+                                else -> null
+                            }
+                        } ?: if (session.musicKey.startsWith("W_X")) 1 else 2
+                        put("qq", session.uin)
+                        put("authst", session.musicKey)
+                        put("tmeLoginType", loginType)
+                    }
+                }
+        } else {
+            val gtk = hash33(session.musicKey)
+            JSONObject()
+                .put("ct", 24)
+                .put("cv", 4_747_474)
+                .put("platform", "yqq.json")
+                .put("chid", "0")
+                .put("uin", session.uin.toLongOrNull() ?: 0L)
+                .put("g_tk", gtk)
+                .put("g_tk_new_20200303", gtk)
+                .put("format", "json")
+                .put("inCharset", "utf-8")
+                .put("outCharset", "utf-8")
+                .put("notice", 0)
+                .put("need_new_code", 1)
+        }
         val payload = JSONObject()
-            .put(
-                "comm",
-                JSONObject()
-                    .put("ct", 24)
-                    .put("cv", 4_747_474)
-                    .put("platform", "yqq.json")
-                    .put("chid", "0")
-                    .put("uin", session.uin.toLongOrNull() ?: 0L)
-                    .put("g_tk", gtk)
-                    .put("g_tk_new_20200303", gtk)
-                    .put("format", "json")
-                    .put("inCharset", "utf-8")
-                    .put("outCharset", "utf-8")
-                    .put("notice", 0)
-                    .put("need_new_code", 1),
-            )
+            .put("comm", comm)
             .put(
                 "req_0",
                 JSONObject()
@@ -167,15 +222,27 @@ class QQMusicPlaylistClient(
             .apply { if (session.cookie.isNotBlank()) header("Cookie", session.cookie) }
             .post(payload.toString().toRequestBody(JsonMediaType))
             .build()
-        httpClient.newCall(request).execute().use { response ->
-            val body = requireNotNull(response.body).string()
-            if (!response.isSuccessful) throw IOException("QQ音乐歌单请求失败：HTTP ${response.code}")
-            val root = JSONObject(body)
-            val req = root.optJSONObject("req_0") ?: throw IOException("QQ音乐歌单响应缺少 req_0")
-            val code = req.optInt("code", 0)
-            if (code != 0) throw IOException(req.optString("message").ifBlank { "QQ音乐歌单错误码 $code" })
-            return req.optJSONObject("data") ?: throw IOException("Missing playlist data")
+        transport.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) throw QQServiceError(http = response.code)
+            val root = try {
+                JSONObject(response.body?.string() ?: throw IOException("Missing playlist response"))
+            } catch (_: JSONException) {
+                throw IOException("Invalid QQ playlist response")
+            }
+            root.checkCode()
+            val req = root.optJSONObject("req_0") ?: throw IOException("Missing playlist result")
+            req.checkCode(required = true)
+            val data = req.optJSONObject("data") ?: throw IOException("Missing playlist data")
+            data.checkCode()
+            data.checkCode("subcode")
+            return data
         }
+    }
+
+    private fun JSONObject.checkCode(field: String = "code", required: Boolean = false) {
+        if (!required && !has(field)) return
+        val code = opt(field)?.toString()?.toIntOrNull() ?: throw IOException("Invalid QQ playlist status")
+        if (code != 0) throw QQServiceError(business = code)
     }
 
     private fun firstString(value: JSONObject, vararg keys: String): String =

@@ -22,6 +22,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
+import kotlin.math.abs
 import kotlin.math.roundToInt
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.Brush
@@ -46,6 +47,33 @@ internal val waveDestinations = listOf(
 
 @Composable internal fun DockIcon(item: DockItem, modifier: Modifier, tint: Color) {
     Icon(item.icon, null, modifier, tint = tint)
+}
+
+// The leading edge stays attached to the finger. Only the trailing edge stretches;
+// keep its length in tab units so the same spring works in both layout directions.
+internal fun dockTrail(position: Float, follower: Float, rtl: Boolean): Float {
+    val lag = if (rtl) follower - position else position - follower
+    return (lag * .56f).coerceIn(-.17f, .17f)
+}
+
+internal fun dockCoverage(distance: Float, pressure: Float): Float {
+    val resting = (1f - abs(distance)).coerceIn(0f, 1f)
+    // Both icons can be under the enlarged lens halfway between adjacent slots.
+    val covered = 1f - motionBand(abs(distance), .36f, .79f)
+    return resting + (covered - resting) * pressure.coerceIn(0f, 1f)
+}
+
+internal fun NightMotion.dockLensShape(lift: Float, stretch: Float, floating: Float): LensShape {
+    val base = lens(lift, stretch, floating)
+    if (!decorative) return base
+    val p = lift.coerceIn(0f, 1f)
+    // Keep the spring's small overshoot for shape, never for alpha or hit testing.
+    val rebound = (lift - p).coerceIn(-.15f, .15f)
+    return LensShape(
+        base.along + .18f * p + .27f * rebound,
+        base.across + .03f * p + .20f * rebound,
+        base.icon + .08f * p + .14f * rebound
+    )
 }
 
 @Composable
@@ -73,29 +101,64 @@ internal fun NightNavigation(
     val touch = LocalTouch.current
     val latestSelect by rememberUpdatedState(select)
     var drag by remember { mutableStateOf<Float?>(null) }
+    var sliding by remember { mutableStateOf(false) }
     var focus by remember { mutableFloatStateOf(.5f) }
     var pull by remember { mutableStateOf(Offset.Zero) }
     val rtl = androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl
     val interactions = remember { List(destinations.size) { MutableInteractionSource() } }
     val held = interactions.map { it.collectIsPressedAsState().value }.indexOfFirst { it }
     val pressing = glass && (drag != null || held >= 0)
-    val lift = navigationLift(pressing, timing)
+    val fluid = glass && timing.decorative
     // Feed refraction from the same clock as the tapped tab, including rapid retaps.
     val pulses = destinations.map { rememberWaterTap() }
-    val ink by animateFloatAsState(
-        drag ?: if (glass && held >= 0) held.toFloat() else preview,
+    val lift = if (fluid) {
+        val contact = animateFloatAsState(if (pressing) 1f else 0f,
+            if (pressing) spring(.57f, 960f) else spring(.55f, 515f), label = "dock contact")
+        // Even a tap shorter than one frame should visibly lift the capsule.
+        remember(contact) { derivedStateOf {
+            val tap = inkPressure(0f, pulses.minOf { it.value })
+            if (tap > 0f) maxOf(contact.value, tap) else contact.value
+        } }
+    } else navigationLift(pressing, timing)
+    // The capsule lifts promptly, but the wider pool takes longer to reach the
+    // neighbouring tabs. A sub-frame tap can still ride the ink pulse on UP.
+    val field = if (fluid) {
+        val shared = LocalDockPressure.current
+        val pool = if (shared === NoDockPressure) remember { DockPressure() } else shared
+        val spread = animateFloatAsState(if (pressing) 1f else 0f,
+            if (pressing) tween(360, easing = LinearOutSlowInEasing) else spring(.88f, 235f),
+            label = "dock spread")
+        val wave = remember(spread) { derivedStateOf { inkPressure(spread.value, pulses.minOf { it.value }) } }
+        DisposableEffect(pool, wave) {
+            pool.follow(wave)
+            onDispose { pool.follow(null) }
+        }
+        pool
+    } else NoDockPressure
+    var origin by remember { mutableStateOf(Offset.Zero) }
+    val anchor = if (field === NoDockPressure) Modifier else Modifier.onGloballyPositioned {
+        origin = it.positionInWindow()
+    }
+    // DOWN on a different tab starts a flight, not a teleport. Only a real
+    // drag or predictive back owns the exact position, without a spring delay.
+    val targetPosition = drag ?: if (glass && held >= 0) held.toFloat() else preview
+    val direct = sliding || !timing.enabled || preview != selected.toFloat() || (!fluid && drag != null)
+    val ink by animateFloatAsState(targetPosition,
         when {
-            drag != null || !timing.enabled || preview != selected.toFloat() -> snap()
-            timing.decorative && glass -> spring(NightMotion.DAMPING, NightMotion.STIFFNESS)
+            direct -> snap()
+            fluid -> spring(.68f, 595f, visibilityThreshold = .001f)
             else -> timing.transition(180)
         }, label = "lens position")
-    val position = (drag ?: ink).coerceIn(0f, destinations.lastIndex.toFloat())
+    val position = (if (direct) targetPosition else ink).coerceIn(0f, destinations.lastIndex.toFloat())
+    // Read only in the graphics layer: no extra tab layout while the tail catches up.
+    val follower = if (fluid && preview == selected.toFloat()) animateFloatAsState(position,
+        spring(.61f, 825f, visibilityThreshold = .001f), label = "lens tail") else null
     val shift by animateOffsetAsState(pull, if (drag != null || !timing.decorative) snap()
-        else spring(NightMotion.DAMPING, NightMotion.STIFFNESS), label = "lens edge pull")
-    val stretch = rememberStretch(drag, timing)
+        else spring(.56f, NightMotion.STIFFNESS), label = "lens edge pull")
+    val stretch = rememberStretch(if (sliding) drag else null, timing)
     val latestActive by rememberUpdatedState(selected)
     // Read drag positions outside the animated layer. Leaving its edge is not an UP.
-    val gesture = if (!glass) Modifier else Modifier.pointerInput(rtl, timing.decorative, touch) {
+    val gesture = if (!glass) Modifier else Modifier.pointerInput(rtl, timing.decorative, touch, field) {
         awaitEachGesture {
             val down = awaitFirstDown(false, PointerEventPass.Initial)
             val margin = 5.dp.toPx()
@@ -103,9 +166,10 @@ internal fun NightNavigation(
             val slots = destinations.size
             val step = ((width - margin * 2) / slots).coerceAtLeast(1f)
             val slop = viewConfiguration.touchSlop
-            var moving = false
-            val start = dockPosition(down.position.x, width, margin, slots, rtl).roundToInt()
-            drag = start.toFloat()
+            val initial = dockPosition(down.position.x, width, margin, slots, rtl)
+            val start = if (timing.decorative) initial else initial.roundToInt().toFloat()
+            if (field !== NoDockPressure) field.track(origin, down.position, width, size.height.toFloat(), density)
+            drag = start
             focus = ((down.position.x - margin) / step - if (rtl) slots - 1 - start else start).coerceIn(0f,1f)
             try {
                 while (true) {
@@ -116,10 +180,18 @@ internal fun NightNavigation(
                     }
                     val c = event.changes.first()
                     if (c.id != down.id || c.isConsumed) break
+                    if (c.pressed && field !== NoDockPressure) {
+                        field.track(origin, c.position, width, size.height.toFloat(), density)
+                    }
                     val delta = c.position - down.position
-                    val inside = c.position.y in -slop..(size.height + slop) && c.position.x in -slop..(width + slop)
-                    if (!inside || kotlin.math.abs(delta.x) > slop) moving = true
-                    if (moving) {
+                    val insideY = c.position.y in -slop..(size.height + slop)
+                    if (!insideY && !sliding && abs(delta.y) > abs(delta.x)) {
+                        c.consume()
+                        break
+                    }
+                    val inside = insideY && c.position.x in -slop..(width + slop)
+                    if (!inside || abs(delta.x) > slop) sliding = true
+                    if (sliding) {
                         c.consume()
                         val next = dockPosition(c.position.x, width, margin, slots, rtl)
                         if (drag?.roundToInt() != next.roundToInt()) touch.play(TouchCue.Tick)
@@ -128,50 +200,63 @@ internal fun NightNavigation(
                         focus = (.5f + (c.position.x - centerX) / step).coerceIn(0f, 1f)
                         if (timing.decorative) pull = elasticPull(Offset(c.position.x - centerX, delta.y), 11.dp.toPx())
                         if (!c.pressed && inside) dockCommit(next, latestActive, slots)?.let(latestSelect)
+                    } else if (timing.decorative) {
+                        // Small movements stay tactile but do not cancel the child click.
+                        pull = elasticPull(delta, 11.dp.toPx())
                     }
                     if (!c.pressed) break
                 }
             } finally {
+                sliding = false
                 drag = null
                 pull = Offset.Zero
             }
         }
     }
-    Box(modifier.navigationBarsPadding().then(placement).fillMaxWidth().height(barHeight).dockMask(shape).then(gesture)
+    Box(modifier.navigationBarsPadding().then(placement).fillMaxWidth().height(barHeight).dockMask(shape).then(anchor).then(gesture)
         .navigationSurface(glass && appearance.floatingNavigation, timing, lift)) {
         Box(Modifier.matchParentSize().clip(shape)) {
-            GlassBarBackground(shape, glassAmount, floatingAmount)
+            GlassBarBackground(shape, glassAmount, floatingAmount, field)
         }
         // A fixed dock has square outer edges, never a square selection.
         val capsuleShape = RoundedCornerShape(barHeight / 2 - 5.dp)
         BoxWithConstraints(Modifier.fillMaxSize().padding(5.dp)) {
             val cell = maxWidth / destinations.size
-            val pressure = if (glass && timing.enabled) lift.value.coerceIn(0f, 1f) else 0f
-            val lens = timing.lens(pressure, stretch, floatingAmount)
+            val liftAmount = if (glass && timing.enabled) lift.value else 0f
+            val pressure = liftAmount.coerceIn(0f, 1f)
+            val lens = timing.dockLensShape(liftAmount, stretch, floatingAmount)
             // Keep full touch slots; a large accessibility font can use the original two-line layout.
             val inlineName = !miuix && cell.value / fontScale >= 83f
             if (!miuix) GlassLens(Modifier.offset { androidx.compose.ui.unit.IntOffset((cell.toPx() * position).roundToInt(), 0) }
                 .width(cell).fillMaxHeight()
                 .graphicsLayer {
-                    // Leave a visible gutter even while pulling a lens against an outer edge.
+                    // The floating bar has 18dp side insets and a 5dp vertical gap.
+                    // Borrow only that space on press, leaving room for the bar zoom.
                     val room = glassAmount * floatingAmount
-                    val limit = 3.5.dp.toPx()
-                    val y = (shift.y - 1.dp.toPx() * pressure).coerceIn(-limit, limit)
-                    val extraY = (limit - kotlin.math.abs(y)) * 2f / size.height.coerceAtLeast(1f)
-                    scaleY = minOf(lens.across + room * .05f, 1f + extraY)
+                    val swell = if (fluid) pressure else 0f
+                    val limit = (3.5f + (1f + 3.5f * room) * swell).dp.toPx()
+                    val side = (3.5f + 15f * room * swell).dp.toPx()
+                    val trail = dockTrail(position, follower?.value ?: position, rtl)
+                    val pullLimit = 3.5.dp.toPx()
+                    val y = (shift.y - 1.dp.toPx() * pressure).coerceIn(-pullLimit, pullLimit)
+                    val extraY = (limit - abs(y)) * 2f / size.height.coerceAtLeast(1f)
+                    scaleY = minOf(lens.across + room * .05f - abs(trail) * .52f, 1f + extraY)
                     translationY = y
                     val x = if (rtl) destinations.lastIndex - position else position
-                    val left = x * size.width + limit
-                    val right = (destinations.lastIndex - x) * size.width + limit
-                    val extra = ((lens.along - 1f + room * .04f) * size.width / 2f).coerceAtMost(minOf(left, right))
-                    scaleX = 1f + 2f * extra / size.width.coerceAtLeast(1f)
-                    translationX = shift.x.coerceIn(extra - left, right - extra)
+                    val left = x * size.width + side
+                    val right = (destinations.lastIndex - x) * size.width + side
+                    val extra = (lens.along - 1f + room * .04f) * size.width / 2f
+                    val pullX = shift.x
+                    val start = minOf(left, extra - pullX + trail.coerceAtLeast(0f) * size.width)
+                    val end = minOf(right, extra + pullX - trail.coerceAtMost(0f) * size.width)
+                    scaleX = 1f + (start + end) / size.width.coerceAtLeast(1f)
+                    translationX = (end - start) * .5f
                 }, capsuleShape, glassAmount, pressure, focus)
-            val warp = if (glass && timing.decorative) inkPressure(pressure, pulses.minOf { it.value }) else 0f
-            Row(Modifier.fillMaxSize().warpTabs(position, destinations.size, warp, rtl, focus = focus)) {
+            val warp = if (fluid) pressure else 0f
+            Row(Modifier.fillMaxSize().warpTabs(position, destinations.size, warp, rtl, focus = focus, field = field)) {
                 destinations.forEachIndexed { index, item ->
                     val active = index == if (glass) position.roundToInt() else selected
-                    val proximity = if (glass) (1f - kotlin.math.abs(index - position)).coerceIn(0f, 1f)
+                    val proximity = if (glass) dockCoverage(index - position, if (fluid) pressure else 0f)
                         else if (active) 1f else 0f
                     val color = if (miuix) lerp(scheme.onSurface, scheme.primary,
                         (1f - kotlin.math.abs(index - position)).coerceIn(0f, 1f))
@@ -194,7 +279,11 @@ internal fun NightNavigation(
                         }
                     val magnification = lens.icon - 1f
                     val factor = if (miuix && held == index && timing.enabled) .92f else 1f + magnification * proximity
-                    val icon = Modifier.size(24.dp).graphicsLayer { scaleX = factor; scaleY = factor }
+                    val icon = Modifier.size(24.dp).graphicsLayer {
+                        scaleX = factor
+                        scaleY = factor
+                        if (fluid) translationY = -2.dp.toPx() * lift.value * proximity
+                    }
                     if (inlineName) {
                         Row(target, horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
                             DockIcon(item, icon, tint = color)
@@ -239,7 +328,7 @@ internal fun NightNavigation(
 
 @Composable
 internal fun BoxScope.GlassBarBackground(
-    shape: Shape, glassAmount: Float, rim: Float = 0f
+    shape: Shape, glassAmount: Float, rim: Float = 0f, field: DockPressure = LocalDockPressure.current
 ) {
     val scheme = MaterialTheme.colorScheme
     if (glassAmount > 0f) {
@@ -259,18 +348,21 @@ internal fun BoxScope.GlassBarBackground(
                 }
             }
         }
-        val surfaceAlpha = when {
+        val clarity = LocalDockClarity.current
+        val normalAlpha = when {
             isLightGlass() && LocalDockMasks.current != null -> .69f
             LocalFlowGlass.current && sample != null -> .71f
             else -> .83f
         }
+        val surfaceAlpha = clarity.surfaceAlpha(normalAlpha)
         Box(
             Modifier.matchParentSize().background(
                 Brush.verticalGradient(listOf(
                     scheme.surface.copy(alpha = 1f - (1f - surfaceAlpha) * glassAmount),
                     scheme.surface.copy(alpha = 1f - (.85f - surfaceAlpha) * glassAmount)
                 ))
-            ).coverWash(LocalDockLight.current, glassAmount)
+            ).coverWash(LocalDockLight.current, glassAmount * clarity.washScale)
+                .dockPool(field, glassAmount)
                 .liquidRim(shape, glassAmount.coerceIn(0f, 1f) * (.82f + .18f * rim.coerceIn(0f, 1f)))
         )
     } else {
@@ -294,10 +386,11 @@ internal fun Modifier.glassPanel(shape: Shape, fallback: Color): Modifier {
 private fun Modifier.liquidRim(shape: Shape, amount: Float): Modifier {
     if (amount <= 0f) return this
     val colors = MaterialTheme.colorScheme
-    val shine = Color.White
+    val light = isLightGlass()
+    val shine = if (light) colors.surfaceBright else Color.White
     val edge = colors.onSurface
-    val highlight = if (isLightGlass()) .44f else .095f
-    val base = if (isLightGlass()) .032f else .055f
+    val highlight = if (light) .22f else .095f
+    val base = if (light) .032f else .055f
     return background(Brush.verticalGradient(
         0f to shine.copy(alpha = highlight * amount),
         .38f to shine.copy(alpha = .012f * amount),

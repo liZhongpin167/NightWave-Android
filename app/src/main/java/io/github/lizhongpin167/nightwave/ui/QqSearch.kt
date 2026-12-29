@@ -40,12 +40,14 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 
+private data class QqSearchGroup(val kind: QqKind, val label: Int, val hint: Int)
+
 private val qqSearchGroups = listOf(
-    QqKind.SONG to R.string.qq_search_songs,
-    QqKind.ARTIST to R.string.artists,
-    QqKind.ALBUM to R.string.albums,
-    QqKind.PLAYLIST to R.string.playlist,
-    QqKind.LYRIC to R.string.lyrics
+    QqSearchGroup(QqKind.SONG, R.string.qq_search_songs, R.string.qq_search_song_hint),
+    QqSearchGroup(QqKind.ARTIST, R.string.artists, R.string.qq_search_artist_hint),
+    QqSearchGroup(QqKind.ALBUM, R.string.albums, R.string.qq_search_album_hint),
+    QqSearchGroup(QqKind.PLAYLIST, R.string.playlist, R.string.qq_search_playlist_hint),
+    QqSearchGroup(QqKind.LYRIC, R.string.lyrics, R.string.qq_search_lyric_hint)
 )
 
 private data class SearchPage(val number: Int, val rows: QqResult)
@@ -98,9 +100,10 @@ private val searchMemory = WeakHashMap<QqGateway, SearchMemory>()
             input = text.take(120).dropLastWhile { it.isHighSurrogate() }
             if (input.isBlank()) { submitted = ""; memory.select("") }
         }, Modifier.fillMaxWidth(), singleLine = true, shape = RoundedCornerShape(22.dp),
+            textStyle = MaterialTheme.typography.bodyLarge,
             placeholder = {
-                Text(word(if (kind == QqKind.LYRIC) R.string.qq_search_lyric_hint else R.string.qq_search_hint),
-                    fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(word(qqSearchGroups.first { it.kind == kind }.hint),
+                    style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
             },
             leadingIcon = {
                 WaveFieldAction({ commit(term) }, enabled = term.isNotEmpty()) {
@@ -170,7 +173,7 @@ private val searchMemory = WeakHashMap<QqGateway, SearchMemory>()
         }
         if (pending && hot) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
         if (failed) item { SearchRetry { pending = true; failed = false; retry++ } }
-        else if (hot && !pending && options.isEmpty()) item { Text(word(R.string.qq_search_hint)) }
+        else if (hot && !pending && options.isEmpty()) item { Text(word(R.string.qq_search_hot_empty)) }
     }
 }
 
@@ -260,7 +263,8 @@ private fun QqResult.withMatches(next: QqResult): QqResult {
         items(rows.playlists, key = { it.id.value }) { list ->
             val detail = list.creatorName?.takeIf { it.isNotBlank() }
                 ?: list.trackCount?.let { quantityLabel(R.plurals.song_count, it) }.orEmpty()
-            CatalogLine(CardRow(list.title, detail, "qq:playlist:" + list.id.value, list.artworkUrl)) { playlist(list) }
+            CatalogLine(CardRow(list.title, detail, "qq:playlist:" + list.id.value, list.artworkUrl),
+                qqPlaylistKey(LocalCardPage.current, list.id.value)) { playlist(list) }
         }
         items((cards.size + cols - 1) / cols) { line ->
             Row(Modifier.fillMaxWidth().padding(bottom = if (cols == 1) 0.dp else 12.dp),

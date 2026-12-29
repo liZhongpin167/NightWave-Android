@@ -1,5 +1,7 @@
 package io.github.lizhongpin167.nightwave
 
+import io.github.lizhongpin167.nightwave.ui.Text
+
 import android.os.Build
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*

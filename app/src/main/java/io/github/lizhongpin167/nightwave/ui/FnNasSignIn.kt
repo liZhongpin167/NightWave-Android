@@ -14,7 +14,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import io.github.lizhongpin167.nightwave.source.FnMusic
 import okhttp3.HttpUrl
@@ -47,7 +46,7 @@ internal fun FnNasSignIn(start: HttpUrl, api: FnMusic, cancel: (String) -> Unit,
         return true
     }
     var attempt by remember(start) { mutableIntStateOf(0) }
-    Dialog(onDismissRequest = { stop("") }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    NightDialog(onDismissRequest = { stop("") }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         WindowTouch {
             Surface(Modifier.fillMaxSize()) {
                 Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {

@@ -36,28 +36,125 @@ import io.github.lizhongpin167.nightwave.data.*
 import kotlinx.coroutines.delay
 
 internal val LocalOnboarding = staticCompositionLocalOf { false }
+private val LocalSourceActive = compositionLocalOf { true }
+private val LocalSourceLayer = staticCompositionLocalOf<SourceLayer?> { null }
+internal val LocalServerPreview = compositionLocalOf { false }
 internal val LocalIconFlight = staticCompositionLocalOf<@Composable (SourceKind,Modifier)->Modifier> { { _,m -> m } }
 
 @Composable internal fun ServerPortal(
     editing: Source?, initial: SourceKind?, replay: Boolean, complete: (SourceKind)->Unit,
-    guided:Boolean=true, owner:PlayerModel?=null, menu: @Composable ((SourceKind)->Unit)->Unit
+    guided:Boolean=true, owner:PlayerModel?=null, activePage:Boolean=true,
+    menu: @Composable ((SourceKind)->Unit)->Unit
 ) {
     var selection by rememberSaveable { mutableStateOf(editing?.let { SourceKind.valueOf(it.kind) } ?: initial) }
-    val motion = LocalNightMotion.current.enabled
+    val timing = LocalNightMotion.current
+    val motion = timing.enabled
+    val interactive = LocalSourceActive.current && activePage
+    var edge by remember { mutableFloatStateOf(0f) }
+    // Editing has no intermediate picker. It falls through to the source layer.
+    val pages = backTransition(selection, null, interactive && editing == null, { selection = null }) { edge = it }
+    LaunchedEffect(pages.currentState, pages.targetState) {
+        if (pages.currentState == pages.targetState) edge = 0f
+    }
+    val preview = edge != 0f && pages.currentState != pages.targetState && motion
+    val duration = timing.duration(NightMotion.PAGE)
     SharedTransitionLayout(Modifier.fillMaxSize()) {
-        AnimatedContent(selection, Modifier.fillMaxSize(), transitionSpec={
+        pages.AnimatedContent(Modifier.fillMaxSize(), transitionSpec={
+            if (edge != 0f && motion && targetState == null) return@AnimatedContent predictivePagePop(edge, duration)
             if (!motion) EnterTransition.None togetherWith ExitTransition.None
             else (fadeIn(tween(520,260)) togetherWith fadeOut(tween(350,110))).using(null)
-        },label="server flight") { current ->
+        }) { current ->
             val page = this
-            CompositionLocalProvider(LocalOnboarding provides guided, LocalIconFlight provides { kind, mod ->
-                if (!motion) mod else mod.sharedElement(rememberSharedContentState("service-"+kind.name),page,
+            // Both pages stay composed during the shared-icon flight. Only the destination
+            // may handle back, or commit a delayed choice after a fast return.
+            val active by rememberUpdatedState(interactive && selection == current)
+            val depth = if (preview) {
+                val hidden = transition.animateFloat({ tween(duration, easing = LinearEasing) }, label = "server back") {
+                    if (it == EnterExitState.Visible) 0f else 1f
+                }
+                Modifier.predictivePageDepth(current == null, edge) { hidden.value }
+            } else Modifier
+            CompositionLocalProvider(LocalSourceActive provides active, LocalOnboarding provides guided,
+                LocalServerPreview provides (preview || LocalServerPreview.current), LocalIconFlight provides { kind, mod ->
+                if (!motion || preview) mod else mod.sharedElement(rememberSharedContentState("service-"+kind.name),page,
                     boundsTransform={_,_->tween(850,110,easing=FastOutSlowInEasing)})
             }) {
-                if(current==null) menu { if(selection==null) selection=it }
-                else LoginForm(owner ?: viewModel(),editing,current,replay,{ if(editing==null) selection=null else complete(current) },
-                    { complete(current) })
+                Box(Modifier.fillMaxSize().then(depth).pageInput(active && !preview)) {
+                    if (current == null) menu { if (active && selection == null) selection = it }
+                    else LoginForm(owner ?: viewModel(), editing, current, replay, {
+                        if (active) {
+                            if (editing == null) selection = null else complete(current)
+                        }
+                    }, { if (active) complete(current) })
+                }
             }
+        }
+    }
+}
+
+// Keep the server picker alive until its own exit finishes. The inner icon
+// flight only animates the picker -> sign-in hop, not the enclosing screen.
+@Composable internal fun rememberSourceLayer(open: Boolean): SourceLayer {
+    val timing = LocalNightMotion.current
+    val state = remember { MutableTransitionState(open) }
+    state.targetState = open
+    val transition = rememberTransition(state, label = "source form")
+    val reveal = transition.animateFloat({ timing.transition(NightMotion.PAGE) }, label = "source travel") {
+        if (it) 1f else 0f
+    }
+    return remember(state, reveal) { SourceLayer(state, reveal) }
+}
+
+internal class SourceLayer(
+    private val state: MutableTransitionState<Boolean>, private val reveal: State<Float>
+) {
+    private val back = Animatable(0f)
+    private var edge by mutableFloatStateOf(1f)
+    private val preview by derivedStateOf { back.value > 0f }
+    val present get() = state.targetState || (back.value < 1f && (state.currentState || !state.isIdle))
+
+    // Management is already mounted. It needs only the parallax and shade,
+    // not a second instance of the page or a second back-stack entry.
+    fun backdrop(): Modifier = if (!present || !preview) Modifier else Modifier
+        .drawWithContent {
+            drawContent()
+            drawRect(Color.Black, alpha = predictiveParentShade(1f - back.value))
+        }.graphicsLayer {
+            val hidden = 1f - back.value
+            translationX = size.width * (predictiveParentCompensation(edge, hidden) - edge * hidden)
+        }
+
+    @Composable fun HandleBack(close: () -> Unit) {
+        val timing = LocalNightMotion.current
+        val rtl = androidx.compose.ui.platform.LocalLayoutDirection.current == LayoutDirection.Rtl
+        NightBackHandler(state.targetState, { progress, sign ->
+            edge = sign
+            back.snapTo(progress)
+        }, {
+            back.animateTo(0f, timing.transition(NightMotion.GLASS_OUT))
+        }, {
+            back.animateTo(1f, timing.travel(NightMotion.FAST))
+        }, fallback = {
+            if (!preview) edge = if (rtl) -1f else 1f
+            back.animateTo(1f, timing.travel(NightMotion.PAGE))
+        }, onBack = close)
+    }
+
+    @Composable fun Display(content: @Composable () -> Unit) {
+        LaunchedEffect(state.targetState, LocalPredictiveBack.current, LocalNightMotion.current.enabled) {
+            if (state.targetState) back.snapTo(0f)
+        }
+        if (!present) return
+        val direction = if (androidx.compose.ui.platform.LocalLayoutDirection.current == LayoutDirection.Rtl) -1f else 1f
+        val open = state.targetState
+        Box(Modifier.fillMaxSize().pointerInput(Unit) { kotlinx.coroutines.awaitCancellation() }) {
+            Box(Modifier.fillMaxSize().graphicsLayer {
+                translationX = size.width * (if (preview) edge * back.value else direction * (1f - reveal.value))
+            }.pageDepth(false, direction) { if (preview) 0f else 1f - reveal.value }.pageInput(open && !preview)) {
+                CompositionLocalProvider(LocalSourceActive provides open, LocalSourceLayer provides this@SourceLayer,
+                    LocalServerPreview provides preview) { content() }
+            }
+            BackHandler(!open) { /* Don't pop management behind the departing sheet. */ }
         }
     }
 }
@@ -66,12 +163,13 @@ internal val LocalIconFlight = staticCompositionLocalOf<@Composable (SourceKind,
     // Same edge-to-edge host as FirstVoyage. A floating 720x1600 dialog can
     // receive only 1424 px between the cutout and navigation bar.
     val scheme=MaterialTheme.colorScheme
+    val layer = LocalSourceLayer.current
+    if (layer != null) layer.HandleBack(close) else BackHandler(onBack = close)
     Box(Modifier.fillMaxSize().background(scheme.background)
         .pointerInput(Unit) { kotlinx.coroutines.awaitCancellation() }) {
         NightSky(Modifier.matchParentSize(),scheme.primary,scheme.background.luminance()>.5f)
         Box(Modifier.safeDrawingPadding()) {
             ServerPortal(editing,initial,false,{close()},guided=false,owner=model) { choose ->
-                BackHandler { close() }
                 Column(Modifier.fillMaxSize(),horizontalAlignment=Alignment.CenterHorizontally) {
                     Row(Modifier.fillMaxWidth().padding(horizontal=12.dp),horizontalArrangement=Arrangement.SpaceBetween) {
                         WaveIconButton(close) {
@@ -172,7 +270,9 @@ private val SourceKind.halo get()=when(this) {
     LaunchedEffect(done) {
         if(done) { focus.clearFocus();touch.play();delay(if(motion) 1100 else 650);submit() }
     }
-    BackHandler { if(!busy && !done) back() }
+    // Only block a live submission. The portal owns the login -> picker
+    // transition; the outer layer owns edit -> management.
+    BackHandler(LocalSourceActive.current && (busy || done)) {}
     val scroll=rememberScrollState()
     LaunchedEffect(error) { if(error.isNotEmpty()) {focus.clearFocus();delay(180);scroll.animateScrollTo(scroll.maxValue)} }
     Column(Modifier.fillMaxSize().imePadding()) {

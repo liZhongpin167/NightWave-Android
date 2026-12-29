@@ -39,7 +39,7 @@ internal val SourceKind.icon get() = when (this) {
 }
 
 @Composable internal fun ServerChoices(selected: SourceKind?, light: Color, compact: Boolean = false, choose: (SourceKind) -> Unit) {
-    val motion = LocalNightMotion.current.enabled
+    val motion = LocalNightMotion.current.enabled && !LocalServerPreview.current
     val touch = LocalTouch.current
     val groups = listOf("音乐服务" to listOf(FNMUSIC, NIGHTWAVE, NAVIDROME, SUBSONIC),
         "文件服务" to listOf(WEBDAV, SMB, SFTP, FTP, FTPS))

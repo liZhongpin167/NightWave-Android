@@ -5,6 +5,18 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class SourceMotionTest {
+    @Test fun interruptedSelectionContinuesFromTheDisplayedWidths() {
+        val before = listOf(.62f, .38f, 0f, 0f)
+        for (target in before.indices) {
+            fun shares(offset: Float) = before.mapIndexed { index, start ->
+                sourceShare(index == target, index == 1, offset, start)
+            }
+            assertEquals(before, shares(-1f))
+            assertEquals(1f, shares(-.5f).sum(), .00001f)
+            assertEquals(1f, shares(0f)[target], 0f)
+        }
+    }
+
     @Test fun spareWidthTransfersInBothDirectionsWithoutMovingPicker() {
         val all = MusicSource.available
         for (from in all) for (to in all) {

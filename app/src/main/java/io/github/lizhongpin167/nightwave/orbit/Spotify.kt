@@ -32,6 +32,8 @@ internal class WarmAccess {
 
 class Vault(context:Context) {
     private companion object { val warm = WarmAccess() }
+    private val appContext = context.applicationContext
+    internal val portraitOwner get() = libraryKey?.let { "spotify:$it" }.orEmpty()
     private var bound: String? = null
     internal fun rememberAccess(grant: Grant?) {
         if (bound != null && bound == libraryKey) warm.update(bound, grant)
@@ -84,11 +86,15 @@ class Vault(context:Context) {
         cipher.updateAAD(id.toByteArray())
         val data=cipher.iv+cipher.doFinal((g.scopes+"\n"+g.refresh).toByteArray())
         val update=store.edit().putString("clientId",id).putString("sealed",Base64.getEncoder().encodeToString(data))
+        val oldPortrait = if (newLogin) portraitOwner else ""
         if(newLogin)update.remove("homePins").remove("lastLocalTrack").remove("searchTerms").putString("libraryKey",java.util.UUID.randomUUID().toString())
         check(update.commit())
         bound = libraryKey
         rememberAccess(g)
-        if(newLogin)cache.clear()
+        if(newLogin) {
+            cache.clear()
+            if (oldPortrait.isNotEmpty()) io.github.lizhongpin167.nightwave.data.AccountPhotos.clear(appContext, oldPortrait)
+        }
     }
     fun restore():Grant {
         bound = libraryKey
@@ -103,7 +109,11 @@ class Vault(context:Context) {
     fun clear(){
         warm.update(null,null)
         bound=null
-        check(store.edit().remove("enabled").remove("sealed").remove("homePins").remove("lastLocalTrack").remove("searchTerms").remove("libraryKey").commit());cache.clear() }
+        val oldPortrait = portraitOwner
+        check(store.edit().remove("enabled").remove("sealed").remove("homePins").remove("lastLocalTrack").remove("searchTerms").remove("libraryKey").commit())
+        cache.clear()
+        if (oldPortrait.isNotEmpty()) io.github.lizhongpin167.nightwave.data.AccountPhotos.clear(appContext, oldPortrait)
+    }
 }
 class Expired:IOException()
 // Use a single retry budget even when different transient errors occur in succession.

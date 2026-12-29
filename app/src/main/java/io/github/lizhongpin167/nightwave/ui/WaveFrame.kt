@@ -53,7 +53,14 @@ internal val LocalShortWindow = compositionLocalOf { false }
         val height = maxHeight.value.toInt()
         val rail = if (enabled) railFor(LocalTablet.current, width, height) else Rail.Bottom
         val side = rail.width
-        CompositionLocalProvider(LocalActiveRail provides rail, LocalRowPlayback provides playing, LocalPageWidth provides (width - side), LocalShortWindow provides (height < 500)) {
+        val arrival = rememberPaneArrival(rail, side > 0, enabled && !links.busy)
+        val navArrival = arrival.pane(leading = side > 0)
+        val contentArrival = arrival.pane(leading = side == 0)
+        val pressure = if (enabled && side == 0 && !LocalMiuix.current &&
+            appearance.liquidNavigation && LocalNightMotion.current.decorative) remember { DockPressure() } else NoDockPressure
+        CompositionLocalProvider(LocalActiveRail provides rail, LocalRowPlayback provides playing,
+            LocalPageWidth provides (width - side), LocalShortWindow provides (height < 500),
+            LocalDockPressure provides pressure) {
             Row(Modifier.fillMaxSize()) {
                 if (side > 0) {
                     val liquid = !LocalMiuix.current && appearance.liquidNavigation
@@ -68,7 +75,7 @@ internal val LocalShortWindow = compositionLocalOf { false }
                     val lift = navigationLift(liquid && held, timing)
                     val safeTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
                     val safeBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-                    Box(Modifier.width(side.dp).fillMaxHeight()
+                    Box(Modifier.width(side.dp).fillMaxHeight().then(navArrival)
                         .padding(start = 10.dp * float, top = (safeTop + 8.dp) * float, bottom = (safeBottom + 8.dp) * float)
                         .navigationSurface(liquid && appearance.floatingNavigation, timing, lift).clip(shape)) {
                         GlassBarBackground(shape, glass.value, float)
@@ -84,10 +91,12 @@ internal val LocalShortWindow = compositionLocalOf { false }
                         }
                     }
                 }
-                Box(Modifier.weight(1f).fillMaxHeight()) {
+                Box(Modifier.weight(1f).fillMaxHeight().then(contentArrival)) {
                     content {
-                        if (enabled && side == 0) NightWaveDock(current, playing, model, appearance, links,
-                            selectedTab, preview, select, expand)
+                        if (enabled && side == 0) Box(Modifier.fillMaxWidth().dockPool(pressure, .62f)) {
+                            NightWaveDock(current, playing, model, appearance, links,
+                                selectedTab, preview, select, expand)
+                        }
                     }
                 }
             }
@@ -111,10 +120,11 @@ internal fun RailTabs(
     val style = LocalTextStyle.current.copy(fontSize = 15.sp)
     val labels = remember(language) { items.map { language.label(it.title) } }
     val density = LocalDensity.current
-    val labelWidth = remember(labels, measurer, style, density) {
+    val fonts = LocalDisplayFonts.current
+    val labelWidth = remember(labels, measurer, style, density, fonts) {
         val widest = labels.maxOf { label ->
             listOf(FontWeight.Medium, FontWeight.Bold).maxOf { weight ->
-                measurer.measure(label, style.copy(fontWeight = weight), maxLines = 1).size.width
+                measurer.measure(fonts.annotate(label), style.copy(fontWeight = weight), maxLines = 1).size.width
             }
         }
         with(density) { widest.toDp() }
@@ -243,7 +253,12 @@ internal fun RailTabs(
 @Composable internal fun NightTabs(
     selected: Int, active: Boolean, back: () -> Unit, page: @Composable (Int) -> Unit
 ) {
-    val pages = backTransition(selected, 0, active && selected != 0, back)
+    var edge by remember { mutableFloatStateOf(0f) }
+    val pages = backTransition(selected, 0, active && selected != 0, back) { edge = it }
+    LaunchedEffect(pages.currentState, pages.targetState) {
+        if (pages.currentState == pages.targetState) edge = 0f
+    }
+    val sliding = edge != 0f && pages.targetState == 0 && pages.currentState != 0
     val motion = LocalNightMotion.current
     val visited = remember { mutableStateListOf(selected) }
     val target = pages.targetState
@@ -251,7 +266,11 @@ internal fun RailTabs(
     Box(Modifier.fillMaxSize().clipToBounds()) {
         for (tab in waveDestinations.indices) key(tab) {
             if (tab in visited || tab == target) {
-                val progress = pages.animateFloat({ motion.transition(NightMotion.PEER) }, label = "tab $tab") {
+                val progress = pages.animateFloat({
+                    if (sliding) androidx.compose.animation.core.tween(motion.duration(NightMotion.PEER),
+                        easing = androidx.compose.animation.core.LinearEasing)
+                    else motion.transition(NightMotion.PEER)
+                }, label = "tab $tab") {
                     if (it == tab) 1f else 0f
                 }
                 val other = if (tab == target) pages.currentState else target
@@ -259,12 +278,19 @@ internal fun RailTabs(
                 val semantics = if (selected == tab) Modifier else Modifier.clearAndSetSemantics {}
                 // Always place in both lookahead and normal layout passes. Move inactive
                 // pages outside the clipped viewport so they neither draw nor receive taps.
-                Box(Modifier.fillMaxSize().then(semantics).zIndex(if (selected == tab) 1f else 0f).graphicsLayer {
+                val moving = sliding && (tab == target || tab == pages.currentState)
+                val parent = tab == target
+                val layer = if (moving) Modifier.zIndex(if (parent) 1f else 2f).graphicsLayer {
+                    val hidden = (1f - progress.value).coerceIn(0f, 1f)
+                    translationX = size.width * edge * (if (parent) -hidden else hidden)
+                }.predictivePageDepth(parent, edge) { 1f - progress.value }
+                else Modifier.zIndex(if (selected == tab) 1f else 0f).graphicsLayer {
                     val offset = (1f - progress.value).coerceIn(0f, 1f)
                     translationX = if (offset == 1f) size.width * direction else size.width * .095f * offset * direction
                     alpha = (1f - offset * 1.23f).coerceIn(0f, 1f)
                     compositingStrategy = CompositingStrategy.ModulateAlpha
-                }) { page(tab) }
+                }
+                Box(Modifier.fillMaxSize().then(semantics).then(layer).pageInput(!sliding && tab == selected)) { page(tab) }
             }
         }
     }

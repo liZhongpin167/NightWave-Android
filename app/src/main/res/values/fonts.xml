@@ -1,0 +1,19 @@
+<resources>
+    <string name="font_display">Display fonts</string>
+    <string name="font_preview">夜航 · NightWave  23:08</string>
+    <string name="font_chinese">Chinese</string>
+    <string name="font_english">English</string>
+    <string name="font_default">NightWave default</string>
+    <string name="font_system">System sans</string>
+    <string name="font_serif">System serif</string>
+    <string name="font_mono">Monospace</string>
+    <string name="font_local">Imported font</string>
+    <string name="font_import">Import TTF or OTF…</string>
+    <string name="font_hint">Choose separate fonts for Chinese and English.</string>
+    <string name="font_reset">Reset fonts</string>
+    <string name="font_reset_confirm">Restore both default fonts and remove the imported copies from NightWave? Your original files will stay in place.</string>
+    <string name="font_picker_failed">Could not open the file picker.</string>
+    <string name="font_import_failed">Import failed. Choose a readable TTF or OTF up to 32 MB. Your previous font is unchanged.</string>
+    <string name="font_save_failed">Could not save the font settings. Please try again.</string>
+    <string name="font_unavailable">An imported font is unavailable. Using the default until you import it again.</string>
+</resources>

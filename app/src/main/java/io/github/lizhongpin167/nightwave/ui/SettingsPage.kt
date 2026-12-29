@@ -18,6 +18,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -105,13 +108,23 @@ import kotlinx.coroutines.CancellationException
 }
 
 @Composable private fun Option(name:String,checked:Boolean,feedbackSwitch:Boolean=false,change:(Boolean)->Unit) {
-    // Opt-in is the first eligible tap: LocalTouch still reflects the previous value here.
+    // Re-enabling feedback should tick even though LocalTouch still holds the old state.
     val touch = if (feedbackSwitch && !checked) rememberTouchFeedback(true) else LocalTouch.current
-    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(checked, role = Role.Switch,
-        onValueChange = {
-            if (!feedbackSwitch || it) touch.play(if (feedbackSwitch) TouchCue.Tap else TouchCue.Tick)
-            change(it)
-        }), verticalAlignment = Alignment.CenterVertically) {
+    val miuix = LocalMiuix.current
+    val source = if (miuix) remember { MutableInteractionSource() } else null
+    // Match waveClick: dim on press without tinting the entire row on pointer hover.
+    val feedback = if (source != null) {
+        val pressed by source.collectIsPressedAsState()
+        val focused by source.collectIsFocusedAsState()
+        Modifier.graphicsLayer { alpha = if (pressed) .72f else 1f }
+            .then(if (focused) Modifier.border(1.dp, MaterialTheme.colorScheme.primary, waveShape(12.dp)) else Modifier)
+    } else Modifier
+    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).then(feedback)
+        .toggleable(checked, interactionSource = source, indication = if (miuix) null else LocalIndication.current,
+            role = Role.Switch, onValueChange = {
+                if (!feedbackSwitch || it) touch.play(if (feedbackSwitch) TouchCue.Tap else TouchCue.Tick)
+                change(it)
+            }), verticalAlignment = Alignment.CenterVertically) {
         Text(displayLabel(name), Modifier.weight(1f))
         Switch(checked, onCheckedChange = null, colors = waveSwitchColors())
     }
@@ -219,8 +232,8 @@ import kotlinx.coroutines.CancellationException
     }
     Text(word(R.string.theme),Modifier.padding(top=8.dp),fontWeight=FontWeight.Medium)
     val themes = if (appearance.uiStyle == "miuix")
-        listOf("mono_dark" to "纯黑", "mono_light" to "纯白")
-    else listOf("flow" to "流彩玻璃", "mono_dark" to "纯黑", "mono_light" to "纯白")
+        listOf("mono_dark" to "纯黑", "mono_light" to "柔白")
+    else listOf("flow" to "流彩玻璃", "mono_dark" to "纯黑", "mono_light" to "柔白")
     if (previews) ThemePreviews(appearance, cover, themes, save)
     else ChoiceRail(themes.indexOfFirst { it.first==appearance.theme },themes.map { it.second },appearance) {
         save(appearance.copy(theme=themes[it].first))
@@ -280,33 +293,21 @@ import kotlinx.coroutines.CancellationException
                 exit = shrinkVertically(timing.transition(260)) + fadeOut(timing.transition(260))
             ) {
                 Column {
-                    Text(word(if (rail) R.string.rail_blur else R.string.dock_blur) + "  ${navigationBlur.toInt()} dp")
+                    Text(word(if (rail) R.string.rail_blur else R.string.dock_blur) + "  ${navigationBlur.roundToInt()} dp")
                     val masks = LocalDockMasks.current
                     DisposableEffect(masks, appearance.navigationBlur) {
                         onDispose { masks?.previewDp = null }
                     }
                     PreferenceSlider(value = navigationBlur, onValueChange = {
-                        navigationBlur = it
-                        masks?.previewDp = it.roundToInt().toFloat()
+                        navigationBlur = it.roundToInt().toFloat()
+                        masks?.previewDp = navigationBlur
                     },
                         onValueChangeFinished = { save(appearance.copy(navigationBlur = navigationBlur)) },
                         valueRange = 0f..32f)
                 }
             }
         }
-        PreferenceGroup("播放页动画") {
-            ChoiceRail(if(appearance.playerPopIn)1 else 0,listOf("淡入淡出","轻弹入"),appearance) {
-                save(appearance.copy(playerPopIn=it==1))
-            }
-            var duration by remember(appearance.playerTransitionMs) {
-                mutableFloatStateOf(appearance.playerTransitionMs.toFloat())
-            }
-            Text(displayLabel("动画时长  ${duration.toInt()} ms"))
-            PreferenceSlider(value = duration, onValueChange = { duration = it },
-                onValueChangeFinished = {
-                    save(appearance.copy(playerTransitionMs = duration.toInt()))
-                }, valueRange = 200f..800f, steps = 29)
-        }
+        DisplayFontPanel(appearance.fonts)
         PreferenceGroup("播放进度条") {
             Option("跟随封面颜色", appearance.coverSeekColor) { save(appearance.copy(coverSeekColor = it)) }
         }
@@ -345,28 +346,44 @@ import kotlinx.coroutines.CancellationException
     }
 }
 
+@Composable internal fun ObservePlaybackCache(model: PlayerModel, suspended: Boolean = false,
+                                             onResult: (Long) -> Unit) {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val emit by rememberUpdatedState(onResult)
+    LaunchedEffect(model, lifecycle, suspended) {
+        if (suspended) return@LaunchedEffect
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (true) {
+                val used = withContext(Dispatchers.IO) {
+                    runCatching { model.app.playbackCacheBytes() }.getOrDefault(-1L)
+                }
+                emit(used)
+                kotlinx.coroutines.delay(2000)
+            }
+        }
+    }
+}
+
+@Composable internal fun playbackCacheText(used: Long?) = when {
+    used == null -> word(R.string.cache_reading)
+    used < 0L -> word(R.string.cache_unavailable)
+    used in 1L..52428L -> word(R.string.cache_small)
+    else -> language().res.getString(R.string.cache_usage, used / 1048576.0)
+}
+
 @Composable private fun PlaybackCacheUsage(model: PlayerModel) {
     val scope = rememberCoroutineScope()
     var bytes by remember(model) { mutableStateOf<Long?>(null) }
     var clearing by remember { mutableStateOf(false) }
     var status by remember { mutableIntStateOf(0) }
     // Suspend the poll during a clear so an old read cannot replace the result.
-    LaunchedEffect(model, clearing) {
-        if (clearing) return@LaunchedEffect
-        while (true) {
-            bytes = withContext(Dispatchers.IO) { runCatching { model.app.playbackCacheBytes() }.getOrDefault(-1L) }
-            if (bytes != 0L && status == R.string.cache_cleared) status = 0
-            if (bytes == 0L && status == R.string.cache_remaining) status = R.string.cache_cleared
-            kotlinx.coroutines.delay(2000)
-        }
+    ObservePlaybackCache(model, clearing) {
+        bytes = it
+        if (it != 0L && status == R.string.cache_cleared) status = 0
+        if (it == 0L && status == R.string.cache_remaining) status = R.string.cache_cleared
     }
     val used = bytes
-    Text(when {
-        used == null -> word(R.string.cache_reading)
-        used < 0L -> word(R.string.cache_unavailable)
-        used in 1L..52428L -> word(R.string.cache_small)
-        else -> language().res.getString(R.string.cache_usage, used / 1048576.0)
-    }, fontSize = 12.sp)
+    Text(playbackCacheText(used), fontSize = 12.sp)
     Text(word(R.string.cache_tip), fontSize = 12.sp,
         color = MaterialTheme.colorScheme.onBackground.copy(alpha = .65f))
     WaveTextButton(enabled = !clearing && used != null && used > 0L, onClick = {
@@ -433,6 +450,9 @@ import kotlinx.coroutines.CancellationException
         }
         if(section=="歌词显示") PreferenceGroup("歌词") {
             Option("歌词发光", appearance.lyricGlow) { model.saveAppearance(appearance.copy(lyricGlow = it)) }
+            Option(word(R.string.lyric_neighbor_blur), appearance.lyricNeighborBlur) {
+                model.saveAppearance(appearance.copy(lyricNeighborBlur = it))
+            }
             Option("歌词进度条", appearance.lyricProgress) { model.saveAppearance(appearance.copy(lyricProgress = it)) }
             Text(displayLabel("歌词偏移  ${offset.toInt()/1000f} 秒"))
             PreferenceSlider(value=offset,onValueChange={offset=(it/100).toInt()*100f},onValueChangeFinished={model.saveAppearance(appearance.copy(lyricOffset=offset.toInt()))},valueRange=-5000f..5000f,steps=99)

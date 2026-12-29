@@ -97,7 +97,9 @@ internal val Source.fnNas get() = kind == SourceKind.FNMUSIC.name && serviceSour
 @Entity(tableName = "pending")
 data class Pending(@PrimaryKey(autoGenerate = true) val id: Long = 0, val sourceId: String, val payload: String)
 
+data class ListeningCoverRow(val id: String, val sourceId: String, val cover: String)
 data class RadioCandidate(val id: String, val sourceId: String, val offline: Boolean)
+data class LibraryVersion(val id: String, val title: String, val artist: String, val duration: Long, val offline: Boolean)
 
 @Dao
 interface LibraryDao {
@@ -140,7 +142,19 @@ interface LibraryDao {
     @Query("SELECT * FROM tracks ORDER BY title COLLATE NOCASE") fun tracks(): Flow<List<Track>>
     @Query("SELECT downloadPath FROM tracks WHERE downloadPath LIKE 'content://%'")
     suspend fun publishedFiles(): List<String>
+    // Titles only narrow the candidates; exact source + media ID identifies a listening entry.
+    @Query("SELECT id, sourceId, cover FROM tracks WHERE title IN (:titles) AND cover != ''")
+    suspend fun listeningCovers(titles: List<String>): List<ListeningCoverRow>
     @Query("SELECT * FROM tracks WHERE id=:id") suspend fun track(id: String): Track?
+    // Keep the Unicode case-insensitive match in Kotlin. Don't load the whole library's lyrics/art for a retry.
+    @Query("""SELECT t.id, t.title, t.artist, t.duration,
+        (t.downloadPath != '' OR s.kind = 'LOCAL') AS offline
+        FROM tracks t LEFT JOIN sources s ON t.sourceId = s.id
+        WHERE (t.downloadPath != '' OR s.id IS NOT NULL)
+        AND t.sourceId NOT LIKE 'js:%' AND t.sourceId NOT LIKE 'qqmusic:%'
+        AND length(t.title) = length(:title) AND length(t.artist) = length(:artist)
+        ORDER BY t.title COLLATE NOCASE""")
+    suspend fun libraryVersions(title: String, artist: String): List<LibraryVersion>
     @Transaction
     // Only load routing fields for radio selection; lyrics and artwork stay out of the query.
     @Query("""SELECT id, sourceId, (downloadPath != '' OR sourceId IN

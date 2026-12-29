@@ -47,6 +47,7 @@ internal object WaveIcons {
     val Album = symbol("Album", "M12 3A9 9 0 1 0 12 21A9 9 0 1 0 12 3M12 9A3 3 0 1 0 12 15A3 3 0 1 0 12 9M6 12Q6 8 10 6")
     private const val heart = "M12 20C10 18 3 14 3 8.7C3 3.5 9 2 12 6.5C15 2 21 3.5 21 8.7C21 14 14 18 12 20Z"
     val FavoriteBorder = symbol("Heart", heart)
+    val FavoritePending = symbol("Heart status", heart + "M8.5 11H8.6M12 11H12.1M15.5 11H15.6")
     val Favorite = symbol("Loved", heart, heart)
     val PlayArrow = symbol("Play", solid = "M6 5.2Q6 2.7 8.2 4L20 10.7Q22 12 20 13.3L8.2 20Q6 21.3 6 18.8Z")
     val Pause = symbol("Pause", solid = "M5 5Q5 4 6 4H9Q10 4 10 5V19Q10 20 9 20H6Q5 20 5 19ZM14 5Q14 4 15 4H18Q19 4 19 5V19Q19 20 18 20H15Q14 20 14 19Z")

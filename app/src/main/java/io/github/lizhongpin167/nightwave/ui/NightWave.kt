@@ -24,9 +24,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.blur
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.dp
@@ -118,8 +119,7 @@ import io.github.lizhongpin167.nightwave.data.*
     var avatar by rememberSaveable { mutableStateOf(page.getString("avatar","").orEmpty()) }
     var greet by rememberSaveable { mutableStateOf(page.getBoolean("greet",false)) }
     var fromSources by rememberSaveable { mutableStateOf(false) }
-    fun navigate(target: String) {
-        val to = target
+    fun navigate(to: String) {
         fromSources = route == "管理来源" && to in libraryRoutes
         val mode = when (to) {
             "我的歌单" -> "歌单"
@@ -164,11 +164,22 @@ import io.github.lizhongpin167.nightwave.data.*
     val closeFocus by rememberUpdatedState(focus.close)
     val qqPages = key(gateway) { rememberSaveableStateHolder() }
     val hub = remember(qqModel, gateway, qqPages) {
-        if (qqModel != null && gateway != null) QqHub(qqModel, gateway, qqPages::removeState) { next ->
+        if (qqModel != null && gateway != null) QqHub(qqModel, gateway, qqPages::removeState, visit = { next ->
             closeFocus()
             expanded = false
             navigate(next)
-        } else null
+        }, playerOrigin = {
+            if (expanded) QqPlayerOrigin(route, fromSources, fromAlbums) else null
+        }) else null
+    }
+    val likedId = qqSession?.shelf?.lists?.firstOrNull { it.dirId == 201 }?.id
+    LaunchedEffect(hub, likedId) {
+        if (hub != null && likedId == null) hub.likedArtwork = ""
+    }
+    val openedArt = qqSession?.takeIf { it.gateway === gateway && it.opened?.dirId == 201 && it.opened?.id == likedId }
+        ?.songs?.firstOrNull()?.takeIf { it.sourceId == gateway?.owner }?.cover
+    LaunchedEffect(hub, openedArt) {
+        if (hub != null && !openedArt.isNullOrBlank()) hub.likedArtwork = openedArt
     }
     // Saved numeric routes are useful only while their account's in-memory trail exists.
     LaunchedEffect(hub, route) {
@@ -186,30 +197,62 @@ import io.github.lizhongpin167.nightwave.data.*
         tab = destination
     }
     val mainPager = rememberNavigationPager(tab, 3, appearance.motion, ::openTab)
+    val homeHeader = rememberHomeHeader()
+    fun coveredRoute(from: String, to: String): Boolean =
+        from.startsWith("list:") || to.startsWith("list:") ||
+            hub?.playlistCover(from, to) == true
+
+    val renderedRoute = route
+    val renderedTab = tab
+    val qqRoute = renderedRoute.startsWith("qq:") && hub != null
+    val playerOrigin = hub?.here(renderedRoute)?.playerOrigin
+    val returnToPlayer = playerOrigin != null && !expanded && current != null
+    val parentRoute = when {
+        qqRoute -> hub?.parent().orEmpty()
+        fromSources -> "管理来源"
+        fromAlbums && renderedRoute.startsWith("discover:") -> "挖掘专辑"
+        else -> ""
+    }
+    fun goUp() {
+        if (expanded || tab != renderedTab || route != renderedRoute) return
+        val parent = if (qqRoute) hub?.pop(renderedRoute).orEmpty() else parentRoute
+        if (qqRoute && parent == renderedRoute) return
+        // The player's background may be a settings subpage outside the QQ stack.
+        route = playerOrigin?.route ?: parent
+        fromSources = playerOrigin?.fromSources ?: false
+        fromAlbums = playerOrigin?.fromAlbums ?: false
+        if (returnToPlayer) expanded = true
+    }
 
     val art = current?.cover.orEmpty()
     NightWaveTheme(appearance, art) { coverAccent, prepared, libraryBlur ->
         val miuix = LocalMiuix.current
         val predictive = LocalPredictiveBack.current
         val depth = LocalSheetFrost.current
+        val sheetBack = LocalSheetBackAmount.current
         val libraryScheme = MaterialTheme.colorScheme
+        val sourceLayer = rememberSourceLayer(sourceDialog)
         val previousTab = history.lastOrNull() ?: 0
-        val tabBack = remember { Animatable(0f) }
+        val fromTab = tab
+        val tabBack = remember(fromTab, previousTab, predictive, expanded, route) { Animatable(0f) }
         NightBackHandler(!expanded && route.isEmpty() && previousTab != tab,
             { fraction, sign -> tabBack.snapTo(fraction * sign) },
             { tabBack.animateTo(0f, spring(stiffness = 480f)) },
             { tabBack.animateTo(kotlin.math.sign(tabBack.value), tween(155)) }) {
+            if (tab != fromTab || (history.lastOrNull() ?: 0) != previousTab || expanded || route.isNotEmpty())
+                return@NightBackHandler
             if (tabBack.value != 0f) mainPager.requestScrollToPage(previousTab)
             tab = previousTab
             history = history.dropLast(1)
         }
-        LaunchedEffect(tab, predictive) { tabBack.snapTo(0f) }
         CompositionLocalProvider(LocalQqHub provides hub) {
         hub?.Dialogs(model)
         AlternateDialog(model)
-        Box(Modifier.fillMaxSize().then(if(sourceDialog) Modifier.clearAndSetSemantics {} else Modifier)) {
+        Box(Modifier.fillMaxSize().then(sourceLayer.backdrop())
+            .then(if(sourceLayer.present) Modifier.clearAndSetSemantics {} else Modifier)) {
             val showExpanded = expanded && current != null
-            PlayerStage(current?.cover,showExpanded,appearance,playing.playing,!focus.active,{expanded=false},prepared){showPlayer,links->
+            PlayerStage(current?.cover,showExpanded,appearance,playing.playing,!focus.active,{expanded=false},prepared,
+                expand = { expanded = true }, backToPlayer = if (returnToPlayer) ::goUp else null){showPlayer,links->
             if(showPlayer && current != null) {
                 focus.Display(expanded, current, playing, appearance, model) {
                     pageStates.SaveableStateProvider("expanded-player") {
@@ -219,15 +262,68 @@ import io.github.lizhongpin167.nightwave.data.*
                     }
                 }
             } else if (!showPlayer) LibrarySurface(art, appearance, libraryBlur) {
+                // Keep the outgoing detail under the rising player until it covers the
+                // browser. Don't flash the underlying tab during a committed back.
+                var lastVisible by remember { mutableStateOf(renderedRoute) }
+                if (!showExpanded) SideEffect { lastVisible = renderedRoute }
+                val browserRoute = if (showExpanded) lastVisible else renderedRoute
+                val collection = hub?.here(browserRoute)?.takeIf { it.list != null }
+                val playlistImage = rememberPlaylistImage(if (collection?.list?.dirId == 201) hub?.likedArtwork.orEmpty() else collection?.list?.realCover.orEmpty())
+                if (hub != null) PlaylistAtmosphere(collection, playlistImage)
                 WaveFrame(current, playing, model, appearance, links,
                     tab, tab + (previousTab - tab) * kotlin.math.abs(tabBack.value), ::openTab, { expanded = true }) { dock ->
                 val overlayDock = LocalActiveRail.current == Rail.Bottom && !miuix && appearance.liquidNavigation &&
                     Build.VERSION.SDK_INT >= 31 && androidx.compose.ui.platform.LocalView.current.isHardwareAccelerated
                 val masks = if (overlayDock) remember { DockMasks() } else null
-                Scaffold(modifier=if(depth.intValue>0 && Build.VERSION.SDK_INT>=31) Modifier.blur(12.dp) else Modifier,containerColor=Color.Transparent,
+                val routeClock = rememberPageClock(browserRoute, parentRoute, !expanded && !returnToPlayer, ::goUp,
+                    LocalNightMotion.current.decorative, ::coveredRoute) { from, to -> hub?.playlistArtist(from, to) == true }
+                    .withScaffoldArtwork(::coveredRoute)
+                val flight = routeClock.trip
+                Scaffold(modifier=(if(depth.intValue>0 && Build.VERSION.SDK_INT>=31) Modifier.graphicsLayer {
+                    val amount = if (depth.intValue > 1) 1f else 1f - (sheetBack?.floatValue ?: 0f)
+                    val px = 12.dp.toPx() * amount.coerceIn(0f, 1f)
+                    renderEffect = if (px < .5f) null else androidx.compose.ui.graphics.BlurEffect(
+                        px, px, androidx.compose.ui.graphics.TileMode.Clamp)
+                } else Modifier).then(flight?.scaffoldOverlay ?: Modifier),containerColor=Color.Transparent,
                 snackbarHost={ SnackbarHost(snack) },
                 bottomBar={ CompositionLocalProvider(LocalDockMasks provides masks) { dock() } }, topBar={
-                    Row(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal=16.dp,vertical=10.dp),
+                    val headerMotion = LocalNightMotion.current
+                    val heading = routeClock.pages
+                    val swipe by routeClock.direction
+                    val pageMs = headerMotion.duration(NightMotion.PAGE)
+                    heading.AnimatedContent(modifier = Modifier.fillMaxWidth().statusBarsPadding().then(links.header),
+                        transitionSpec = {
+                            if (swipe != 0f) return@AnimatedContent predictivePagePop(swipe, pageMs).using(
+                                SizeTransform(clip = false) { _, _ -> tween(pageMs, easing = LinearEasing) })
+                            // A translating row would drag the takeoff point of the compact cover.
+                            // Keep both rows anchored and let the shared clock move the image.
+                            if (flight != null) {
+                                val ms = headerMotion.duration(NightMotion.ART)
+                                val fade = ms * 3 / 5
+                                return@AnimatedContent (fadeIn(tween(fade, ms - fade, easing = LinearEasing)) togetherWith
+                                    fadeOut(tween(fade, easing = LinearEasing))).using(
+                                    SizeTransform(clip = false) { _, _ ->
+                                        tween(ms, easing = Easing { playlistCoverProgress(it, routeClock.returning) })
+                                    })
+                            }
+                            val sign = if (targetState.isEmpty()) -1 else 1
+                            val enter = fadeIn(headerMotion.transition(235)) +
+                                slideInHorizontally(headerMotion.travel(330)) { sign * it / 7 }
+                            val exit = fadeOut(headerMotion.transition(160)) +
+                                slideOutHorizontally(headerMotion.travel(290)) { -sign * it / 7 }
+                            (enter togetherWith exit).using(SizeTransform(clip = false) { _, _ -> headerMotion.travel(320) })
+                        }) { route ->
+                    val headingArt = headingArtwork(routeClock, route)
+                    val headingPlace = hub?.here(route)?.takeIf { it.list != null }
+                    val rootHome = tab == 0 && route.isEmpty()
+                    val headerSlide = if (swipe != 0f) {
+                        val hidden = transition.animateFloat({ tween(pageMs, easing = LinearEasing) }, label = "heading back") {
+                            if (it == EnterExitState.Visible) 0f else 1f
+                        }
+                        Modifier.predictivePageDepth(route == heading.targetState, swipe) { hidden.value }.pageInput(false)
+                    } else Modifier.pageInput(route == browserRoute && flight == null)
+                    Row(Modifier.fillMaxWidth().then(headerSlide).padding(horizontal = 16.dp)
+                        .then(if (rootHome) homeHeader.inset else Modifier.padding(vertical = 10.dp)),
                         verticalAlignment=Alignment.CenterVertically) {
                         val title = when {
                             route.startsWith("qq:") -> hub?.here(route)?.label() ?: word(R.string.qq_title)
@@ -237,12 +333,28 @@ import io.github.lizhongpin167.nightwave.data.*
                             route.isNotEmpty() -> displayLabel(route)
                             tab==1 -> displayLabel("音乐库")
                             tab==2 -> displayLabel("管理")
-                            greet -> welcomeTitle(nickname)
-                            else -> "NightWave"
+                            greet -> welcomeTitle(if (qq) "" else nickname)
+                            else -> homePrompt()
                         }
-                        BrowserHeading(title, route.isNotEmpty()) {
+                        val backAction: () -> Unit = {
                             (hostActivity as? androidx.activity.ComponentActivity)?.onBackPressedDispatcher?.onBackPressed()
-                                ?: run { route = "" }
+                                ?: goUp()
+                        }
+                        val qqShelf = qqSession?.takeIf {
+                            it.step == io.github.lizhongpin167.nightwave.provider.qq.QqStep.LIBRARY
+                        }?.shelf
+                        when {
+                            rootHome && qqShelf != null && gateway != null ->
+                                HomeIdentity(qqShelf.name, qqShelf.avatar, greet, Modifier.weight(1f).then(homeHeader.identity), gateway.owner)
+                            rootHome && !qq && (nickname.isNotBlank() || avatar.isNotBlank()) ->
+                                HomeIdentity(nickname, avatar, greet, Modifier.weight(1f).then(homeHeader.identity), "local")
+                            rootHome -> WavePageTitle(title, false, Modifier.weight(1f).padding(start = 6.dp)
+                                .heightIn(min = 48.dp).then(homeHeader.identity))
+                            else -> BrowserHeading(title, route.isNotEmpty(), leading = {
+                                CompositionLocalProvider(LocalTabArtwork provides headingArt, LocalPlaylistImage provides playlistImage) {
+                                    PlaylistTitleArt(headingPlace)
+                                }
+                            }, back = backAction)
                         }
                         if (route=="下载管理" && downloadTasksAvailable) {
                             WaveIconButton({showDownloadTasks=true}) { Icon(Icons.Default.Download,displayLabel("下载任务")) }
@@ -265,14 +377,16 @@ import io.github.lizhongpin167.nightwave.data.*
                             }
                         } else if(route=="本机音乐") WaveIconButton({scanPhone()}) { Icon(Icons.Default.Refresh,displayLabel("扫描本机")) }
                     }
+                    }
                                      }) { padding ->
                 val direction = LocalLayoutDirection.current
                 Box(Modifier.fillMaxSize().frostBehindDock(masks, appearance.navigationBlur)) {
                     // Solid docks (including pre-31 fallback) reserve their height once.
                     val dockHeight = padding.calculateBottomPadding()
-                    CompositionLocalProvider(LocalDockMasks provides masks, LocalLibraryBottomPadding provides (if (overlayDock) dockHeight else 0.dp)) {
+                    CompositionLocalProvider(LocalPlaylistImage provides playlistImage,
+                        LocalDockMasks provides masks, LocalLibraryBottomPadding provides (if (overlayDock) dockHeight else 0.dp)) {
                     val returning = tabBack.value != 0f && tab == mainPager.currentPage
-                    HorizontalPager(state = mainPager, beyondViewportPageCount = if (returning) 2 else 0, userScrollEnabled = route.isEmpty() && mainPager.settledPage != 0,
+                    HorizontalPager(state = mainPager, beyondViewportPageCount = if (returning) 2 else 0, userScrollEnabled = !returning && route.isEmpty() && mainPager.settledPage != 0,
                         modifier = Modifier.fillMaxSize().padding(
                         start = padding.calculateStartPadding(direction), top = padding.calculateTopPadding(),
                         end = padding.calculateEndPadding(direction),
@@ -281,45 +395,43 @@ import io.github.lizhongpin167.nightwave.data.*
                         val parent = selectedTab == previousTab
                         val rtl = if (direction == androidx.compose.ui.unit.LayoutDirection.Rtl) -1 else 1
                         val sign = kotlin.math.sign(tabBack.value)
-                        val previewPage = if (!returning) Modifier else Modifier.graphicsLayer {
+                        val previewPage = if (!returning) Modifier else Modifier.zIndex(if (parent) 0f else 1f).graphicsLayer {
                             alpha = if (parent || selectedTab == tab) 1f else 0f
                             val shift = tabBack.value - if (parent) sign else 0f
                             translationX = size.width * ((tab - selectedTab) * rtl + shift)
-                        }.pageDepth(parent, sign) {
+                        }.predictivePageDepth(parent, sign) {
                             val p = kotlin.math.abs(tabBack.value)
                             if (parent) 1f - p else p
                         }
-                        Box(Modifier.fillMaxSize().then(previewPage).libraryArrival(selectedTab == 1)) {
+                        Box(Modifier.fillMaxSize().then(previewPage)) {
                         pageStates.SaveableStateProvider(selectedTab) {
                             val activeTab = selectedTab==tab
-                            val rootScroll=androidx.compose.foundation.lazy.rememberLazyListState()
-                            val qqRoute = route.startsWith("qq:") && hub != null
-                            val parentRoute = when {
-                                qqRoute -> hub?.parent().orEmpty()
-                                fromSources -> "管理来源"
-                                fromAlbums && route.startsWith("discover:") -> "挖掘专辑"
-                                else -> ""
-                            }
-                            ArtworkPage(if(activeTab) route else "", parentRoute, activeTab && !expanded, {
-                                route = if (qqRoute) hub?.pop().orEmpty() else parentRoute
-                                fromSources=false;fromAlbums=false
-                            }, anchored = { from, to ->
+                            val rootScroll = if (selectedTab == 0) homeHeader.list else androidx.compose.foundation.lazy.rememberLazyListState()
+                            // Keep nested horizontal shelves (not just the outer column) at the tapped card.
+                            val homeState = rememberSaveableStateHolder()
+                            ArtworkPage(if(activeTab) browserRoute else "", parentRoute, activeTab && !expanded && !returnToPlayer,
+                                ::goUp, anchored = { from, to ->
                                 from.startsWith("discover:") || to.startsWith("discover:")
-                            }) { screen ->
+                            }, playlistCover = ::coveredRoute, artistLift = { from, to -> hub?.playlistArtist(from, to) == true },
+                                clock = if (activeTab) routeClock else null) { screen ->
+                            Box(if (selectedTab == 0 && screen.isEmpty()) homeHeader.content else Modifier) {
                             when {
                                 qqModel != null && (screen.isEmpty() || screen.startsWith("qq:")) ->
                                     qqPages.SaveableStateProvider(screen.ifEmpty { "root-$selectedTab" }) {
-                                        CompositionLocalProvider(LocalCardPage provides screen,
-                                            LocalCardParent provides hub?.here(screen)?.fromPage.orEmpty()) {
+                                        val origin = remember(hub, screen) { hub?.here(screen)?.fromPage.orEmpty() }
+                                        CompositionLocalProvider(LocalCardPage provides screen, LocalCardParent provides origin) {
                                             QqPage(qqModel, selectedTab, screen, rootScroll, model, ::navigate,
                                                 greet,{greet=it;page.edit { putBoolean("greet",it) }},{sleep=true}, activeTab)
                                         }
                                     }
-                                screen.isEmpty() -> VoyageRoot(rootScroll,selectedTab,scoped,tracks,sources,scopeLists,model,
-                                    nickname,avatar,greet,{profile=true},{greet=it;page.edit { putBoolean("greet",it) }},
-                                    ::navigate,{playlistTrack=it},{sleep=true})
+                                screen.isEmpty() -> homeState.SaveableStateProvider("home") {
+                                    VoyageRoot(rootScroll,selectedTab,scoped,tracks,sources,scopeLists,model,
+                                        nickname,avatar,greet,{profile=true},{greet=it;page.edit { putBoolean("greet",it) }},
+                                        ::navigate,{playlistTrack=it},{sleep=true})
+                                }
                                 screen in libraryRoutes || screen.startsWith("list:") -> if (loadedTracks != null && loadedLists != null)
-                                    LibraryPager(libraryTracks,sources + libraryTracks.filter { it.cloud }.distinctBy { it.sourceId }.map { Source(it.sourceId,it.metadataKey,"PLUGIN") },lists,model,page,!expanded && mainPager.settledPage == selectedTab && screen==route,appearance.motion,{playlistTrack=it},{scanPhone()},{folder.launch(null)}) { libraryFilter = it }
+                                    LibraryPager(libraryTracks,sources + libraryTracks.filter { it.cloud }.distinctBy { it.sourceId }.map { Source(it.sourceId,it.metadataKey,"PLUGIN") },lists,model,page,!expanded && mainPager.settledPage == selectedTab && screen==route,appearance.motion,{playlistTrack=it},{scanPhone()},{folder.launch(null)},
+                                        screen.takeIf { it.startsWith("list:") }?.removePrefix("list:"), ::goUp) { libraryFilter = it }
                                 screen=="下载管理" -> DownloadsPage(downloads, tracks, model,
                                     showDownloadTasks, { showDownloadTasks = false }, { downloadTasksAvailable = it },
                                     { if (Build.VERSION.SDK_INT >= 33) notifications.launch(Manifest.permission.POST_NOTIFICATIONS) })
@@ -329,6 +441,7 @@ import io.github.lizhongpin167.nightwave.data.*
                                 screen==ABOUT_TITLE -> AboutWave()
                                 screen=="挖掘专辑" || screen.startsWith("discover:") -> AlbumBrowser(screen,scoped,model,::navigate,{playlistTrack=it})
                                 else -> SettingsPage(appearance,model,screen,coverAccent)
+                            }
                             }
                             }
                         }
@@ -349,10 +462,18 @@ import io.github.lizhongpin167.nightwave.data.*
             profile=false
         }
         DownloadPermission(model)
-        if (sourceDialog) {
+        sourceLayer.Display {
             val editingSource = sources.firstOrNull { it.id == editingId }
-            if (editingId == null || editingSource != null)
+            val id = editingId
+            if (id == null || editingSource != null) {
                 SourceForm(model, editingSource, initialKind) { sourceDialog = false }
+            } else {
+                // A restored id can precede Room's first emission or refer to a removed source.
+                sourceLayer.HandleBack { sourceDialog = false }
+                LaunchedEffect(id) {
+                    if (model.repo.dao.source(id) == null && editingId == id) sourceDialog = false
+                }
+            }
         }
         if (sleep) SleepTimerDialog(onSelect = { minutes -> model.sleep(minutes); sleep = false }, close = { sleep = false })
         playlistTrack?.let { track -> VoyageDialog(onDismissRequest={playlistTrack=null},title={Text(word(R.string.add_to_playlist))},text={Column(Modifier.verticalScroll(rememberScrollState())) {
@@ -378,6 +499,19 @@ import io.github.lizhongpin167.nightwave.data.*
             confirmButton={WaveTextButton(onClick={model.confirmHost(source,fingerprint)}){Text(word(R.string.confirm_connect))}},
             dismissButton={WaveTextButton(onClick={model.confirmation.value=null}){Text(word(R.string.cancel))}}) }
     }
+}
+
+@Composable
+internal fun AnimatedContentScope.headingArtwork(clock: PageClock<String>, route: String): TabArtPage? {
+    val trip = clock.trip ?: return null
+    val outgoing = route == clock.pages.currentState
+    if (!outgoing && route != clock.pages.targetState) return null
+    // Keep the outgoing cover recorded past the shorter header fade.
+    val duration = LocalNightMotion.current.duration(NightMotion.ART)
+    val hidden = transition.animateFloat({ tween(duration, easing = LinearEasing) }, label = "title cover") {
+        if (it == EnterExitState.Visible) 0f else 1f
+    }
+    return remember(trip, outgoing, hidden) { TabArtPage(trip, outgoing, hidden, heading = true) }
 }
 
 @Composable
@@ -407,27 +541,40 @@ private fun SleepTimerDialog(onSelect: (Int) -> Unit, close: () -> Unit) {
 // Both engines use the same cover painter, shared bounds, gesture and motion clock.
 @Composable internal fun PlayerStage(cover:String?,showExpanded:Boolean,appearance:Appearance,
                                     playing:Boolean,active:Boolean,close:()->Unit,
-                                    prepared: State<android.graphics.Bitmap?>,
+                                    prepared: State<android.graphics.Bitmap?>, expand: (() -> Unit)? = null,
+                                    backToPlayer: (() -> Unit)? = null,
                                     content:@Composable AnimatedContentScope.(Boolean,PlayerLinks)->Unit){
     // AnimatedContent disposes the outgoing browser. Keep only its saveable UI state,
     // outside both branches, so returning restores nested pagers and list offsets.
     val browse = rememberSaveableStateHolder()
     val flow = LocalFlowGlass.current
-    val player = if (LocalPredictiveBack.current) {
-        backTransition(showExpanded, false, active, close,
-            tween(LocalNightMotion.current.duration(appearance.playerTransitionMs), easing = NightMotion.Player))
-    } else {
-        androidx.activity.compose.BackHandler(active && showExpanded, close)
-        updateTransition(showExpanded, label="player visibility")
-    }
+    // A tap, system back and either direction of vertical drag share one transition.
+    val pose = remember { SeekableTransitionState(showExpanded) }
+    val timing = LocalNightMotion.current
+    val duration = timing.duration(appearance.playerTransitionMs)
+    // At a player-owned detail, predictive back previews the actual player.
+    // backTransition invokes the pop callback only on commit, never on cancel.
+    val player = backTransition(showExpanded, backToPlayer != null, active, backToPlayer ?: close,
+        tween(duration, easing = NightMotion.Player),
+        state = pose, remainder = { remainingPlayerTravel(it, duration) })
+    val gate = remember { PlayerPullGate() }
+    val pull = playerHeaderPull(pose, showExpanded, active, duration, gate,
+        if (showExpanded) close else expand)
     val tilt = rememberCoverTilt(appearance.motion)
     val art = rememberPlayerArt(cover)
     // A new cover must not change the identity of the transition or the source screen.
-    val timing = LocalNightMotion.current
-    // During a swipe the seekable transition already supplies the exact finger fraction.
-    val fade = tween<Float>(timing.duration(appearance.playerTransitionMs),
-        easing = if (LocalPredictiveBack.current) LinearEasing else NightMotion.Player)
-    val progress = player.animateFloat({ fade }, label="player progress") { if (it) 1f else 0f }
+    // All children consume the same fraction, including an interrupted drag.
+    val fade = tween<Float>(duration, easing = LinearEasing)
+    val motionProgress = player.animateFloat({ fade }, label="player progress") { if (it) 1f else 0f }
+    // A direct pull can be the first transition of this player. After seek settles,
+    // the destination owns the frame, even as the old animation resets its fraction.
+    val progress = remember(player, motionProgress) {
+        derivedStateOf {
+            if (player.currentState == player.targetState) {
+                if (player.currentState) 1f else 0f
+            } else motionProgress.value.coerceIn(0f, 1f)
+        }
+    }
     val window = if (timing.decorative) remember(progress) { TideWindow(progress) } else null
     // One seekable clock: gesture reversal unwinds every stage without pending delays.
     val navigation = if (!timing.decorative) Modifier else Modifier.graphicsLayer {
@@ -435,27 +582,24 @@ private fun SleepTimerDialog(onSelect: (Int) -> Unit, close: () -> Unit) {
         translationY = 10.dp.toPx() * leaving
         alpha = 1f - leaving
     }
-    val transport = if (!timing.decorative) Modifier else Modifier.graphicsLayer {
-        val t = progress.value
-        val arrival = motionBand(t, .74f, .995f)
-        val remaining = 1f - arrival
-        alpha = arrival
-        if (appearance.playerPopIn) {
-            scaleX = 1f + remaining * remaining * (.34f * arrival - .06f)
-            scaleY = scaleX
-        }
-        translationY = remaining * 12.dp.toPx()
-    }
+    val flight = if (timing.decorative && appearance.motion) remember(progress, appearance.playerPopIn) {
+        PlayerTransportMotion(progress, appearance.playerPopIn)
+    } else null
+    val travelling by remember(progress) { derivedStateOf { progress.value > 0f && progress.value < 1f } }
+    val transport = if (travelling) Modifier.clearAndSetSemantics {} else Modifier
     val labels = if (timing.decorative) remember(progress) { PlayerLabelMotion(progress) } else null
     val path = if (timing.decorative && !appearance.hideArt && !cover.isNullOrBlank())
         remember(progress) { PlayerCoverMotion(progress) } else null
-    Box(Modifier.fillMaxSize().then(path?.host ?: Modifier), contentAlignment = androidx.compose.ui.AbsoluteAlignment.TopLeft) {
+    Box(Modifier.fillMaxSize().onSizeChanged { gate.viewport = it }.then(path?.host ?: Modifier),
+        contentAlignment = androidx.compose.ui.AbsoluteAlignment.TopLeft) {
         player.AnimatedContent(modifier=Modifier.fillMaxSize(),transitionSpec={
             if (appearance.motion) {
-                val enter = if (targetState) fadeIn(fade) else EnterTransition.None
+                // Don't leave a second visibility animation in charge of the window
+                // after a drag. The moving mask and the controls use the same clock.
+                val enter = if (targetState && window == null) fadeIn(fade) else EnterTransition.None
                 // The outgoing mini bar must be disposed when its own fade ends;
                 // waiting for every child transition can leave two shared titles alive.
-                // When opening, keep the browser behind the expanding rounded window.
+                // Keep the live browser underneath the full-screen player crossfade.
                 // The reverse path uncovers the live browser instead of an empty background.
                 val exit = fadeOut(fade, targetAlpha = if (targetState && window != null) .9f else 0f)
                 ContentTransform(enter, exit, targetContentZIndex = if (targetState) 1f else -1f,
@@ -465,9 +609,14 @@ private fun SleepTimerDialog(onSelect: (Int) -> Unit, close: () -> Unit) {
             val visibility = this
             val coverLink = path?.run { Modifier.anchor(showPlayer) } ?: Modifier
             val links = PlayerLinks(art, coverLink, transport, labels, showPlayer,
-                cover, window?.anchor ?: Modifier, player.currentState != player.targetState, navigation, tilt)
+                cover, window?.anchor ?: Modifier, player.currentState != player.targetState,
+                navigation, tilt, flight, if (showPlayer == showExpanded) pull else Modifier,
+                if (showPlayer) window?.playerHeader ?: Modifier else window?.browserHeader ?: Modifier)
             if (showPlayer) {
-                Box(Modifier.fillMaxSize().then(window?.mask ?: Modifier)
+                // Fade the entire canvas. Cropping either backdrop to the moving bar
+                // leaves a hard horizontal edge on phones and a vertical one on rails.
+                Box(Modifier.fillMaxSize().then(if (window == null) Modifier else Modifier
+                    .graphicsLayer { alpha = if (player.currentState) 1f else progress.value })
                     .background(MaterialTheme.colorScheme.background)) {
                     if (flow) FlowBackground(cover.orEmpty(),appearance.blur,appearance.brightness,
                         Modifier.matchParentSize().graphicsLayer {
@@ -475,13 +624,20 @@ private fun SleepTimerDialog(onSelect: (Int) -> Unit, close: () -> Unit) {
                                 motionBand(progress.value, .38f, .93f) else 1f
                         },
                         appearance.motion && playing,prepared=prepared)
-                    content(visibility,true,links)
+                    Box(Modifier.matchParentSize().then(window?.mask ?: Modifier)) {
+                        CompositionLocalProvider(LocalPlayerPullGate provides gate) { content(visibility,true,links) }
+                    }
                 }
             } else browse.SaveableStateProvider("browser") {
-                content(visibility,false,links)
+                CompositionLocalProvider(LocalPlayerPullGate provides gate) { content(visibility,false,links) }
             }
         }
-        path?.Overlay(art)
+        path?.Overlay(art, labels)
         labels?.Overlay(path)
+        flight?.Overlay(labels, path)
+        // The animated mask clips pixels, not hit testing. Intercept new downs above the
+        // outgoing screen, leaving the ongoing drag and system back untouched.
+        if (travelling || player.currentState != player.targetState || player.currentState != showExpanded)
+            Box(Modifier.matchParentSize().pageInput(false))
     }
 }

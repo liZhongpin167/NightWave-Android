@@ -73,9 +73,13 @@ internal fun mergeVip(profile: MusicBenefits?, reply: JSONObject?): MusicBenefit
 internal enum class QqGroup { SAVED, ALBUMS, ARTISTS }
 
 // One gateway per login. The owner-checked session provider rejects requests from a previous login.
-internal class QqGateway(val owner: String, private val session: () -> QQMusicSession) {
-    internal val api = QQMusicApiClient(session)
-    private val songs = QQMusicPlaylistClient(session)
+internal class QqGateway(
+    val owner: String,
+    http: okhttp3.OkHttpClient = com.lladlam.melox.core.network.MeloXHttpClient.shared,
+    private val session: () -> QQMusicSession
+) {
+    internal val api = QQMusicApiClient(session, http)
+    private val songs = QQMusicPlaylistClient(session, http)
     val catalog by lazy { QqCatalog(this) }
     val browseCache = QqBrowseCache()
     private val publicIdLock = Mutex()
@@ -83,6 +87,13 @@ internal class QqGateway(val owner: String, private val session: () -> QQMusicSe
 
     fun track(item: JSONObject): Track? = songs.parseTrack(item)?.nightTrack(owner)
     fun playlist(item: JSONObject): MusicPlaylistSummary? = api.parsePlaylist(item)
+
+    // A one-row preview is not a playlist snapshot or evidence of like membership.
+    suspend fun likedCover(list: MusicPlaylistSummary): String {
+        require(list.dirId == 201)
+        return songs.detail(list.copy(trackCount = null), pageSize = 1)
+            .tracks.firstOrNull()?.nightTrack(owner)?.cover.orEmpty()
+    }
 
     suspend fun call(module: String, method: String, param: JSONObject): JSONObject = withContext(Dispatchers.IO) {
         api.postMusicu(module, method, param)
@@ -97,69 +108,44 @@ internal class QqGateway(val owner: String, private val session: () -> QQMusicSe
     suspend fun collectionId(profileId: String?): String = publicIdLock.withLock {
         val user = session()
         publicId?.let { return@withLock it }
-        val local = user.cookie.split(';').firstOrNull { it.trimStart().startsWith("euin=") }
-            ?.substringAfter('=')?.trim()?.takeIf { it.isNotBlank() && it != "null" }
-        val value = local ?: profileId ?: run {
+        val local = user.cookie.split(';').asReversed().firstNotNullOfOrNull { token ->
+            if (token.substringBefore('=').trim().equals("euin", ignoreCase = true))
+                token.substringAfter('=', "").asCollectionId() else null
+        }
+        val value = local ?: profileId?.asCollectionId() ?: run {
             val info = call("music.UserInfo.userInfoServer", "GetLoginUserInfo", JSONObject())
-            collectionIdOf(info, info.optJSONObject("info"))
+            collectionIdOf(info.optJSONObject("info"), info)
         } ?: throw IOException("QQ public identifier unavailable")
         value.also { publicId = it }
     }
 }
 
-internal suspend fun readPersonal(group: QqGroup, id: String,
-    request: suspend (String, String, JSONObject) -> JSONObject,
-    parse: (JSONObject) -> MusicPlaylistSummary?): QqResult {
-    val playlists = linkedMapOf<String, MusicPlaylistSummary>()
-    val cards = linkedMapOf<String, QqCard>()
-    val size = 50
-    val singers = group == QqGroup.ARTISTS
-    val (module, method, key) = when (group) {
-        QqGroup.SAVED -> Triple("music.musicasset.PlaylistFavRead", "CgiGetPlaylistFavInfo", "uin")
-        QqGroup.ALBUMS -> Triple("music.musicasset.AlbumFavRead", "CgiGetAlbumFavInfo", "euin")
-        QqGroup.ARTISTS -> Triple("music.concern.RelationList", "GetFollowSingerList", "HostUin")
-    }
-    var offset = 0
-    while (true) {
-        currentCoroutineContext().ensureActive()
-        val data = request(module, method, JSONObject().put(key, id)
-            .put(if (singers) "From" else "offset", offset).put(if (singers) "Size" else "size", size))
-        val total = data.optInt(if (singers) "Total" else "total", -1)
-        val rows = data.optJSONArray(if (singers) "List" else "v_list")
-            ?: if (total == 0) JSONArray() else throw IOException("Missing collection")
-        val before = playlists.size + cards.size
-        for (i in 0 until rows.length()) {
-            val entry = rows.optJSONObject(i) ?: continue
-            when (group) {
-                QqGroup.SAVED -> parse(entry)?.let { playlists[it.id.value] = it }
-                QqGroup.ALBUMS -> qqAlbumCard(entry)?.let { cards[it.id] = it }
-                QqGroup.ARTISTS -> qqArtistCard(entry)?.let { cards[it.id] = it }
-            }
-        }
-        offset += rows.length()
-        val more = data.optBoolean("HasMore") || data.optInt("HasMore") == 1 || data.optInt("hasmore") == 1 || offset < total
-        if ((more || rows.length() > 0) && before == playlists.size + cards.size)
-            throw IOException("Incomplete collection")
-        if (!more) break
-        if (offset >= 20_000) throw IOException("Collection too large")
-    }
-    return QqResult(playlists = playlists.values.toList(), artists = if (singers) cards.values.toList() else emptyList(),
-        albums = if (group == QqGroup.ALBUMS) cards.values.toList() else emptyList())
-}
-
 private suspend fun <T> optional(block: suspend () -> T): T? =
     try { block() } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
 
-/** Publish independent panels on the caller's Main context. Never replace cached rows with a failed response. */
-internal suspend fun QqGateway.library(previous: QqShelf, show: (QqShelf) -> Unit) = coroutineScope {
-    var shelf = previous.copy(missing = emptySet())
+// A failed read never erases a good snapshot. On a first load the valid rows are still useful.
+internal fun QqShelf.withPanel(group: QqGroup, page: QqResult, issue: QqReadIssue?): QqShelf {
+    val next = if (issue == null) issues - group else issues + (group to issue)
+    fun <T> rows(old: List<T>, fresh: List<T>) =
+        if (issue == null || old.isEmpty()) fresh else old
+    return when (group) {
+        QqGroup.SAVED -> copy(issues = next, saved = rows(saved, page.playlists))
+        QqGroup.ALBUMS -> copy(issues = next, albums = rows(albums, page.albums))
+        QqGroup.ARTISTS -> copy(issues = next, artists = rows(artists, page.artists))
+    }
+}
+
+/** Publish on the caller's Main context. A category retry does not refresh unrelated panels or VIP. */
+internal suspend fun QqGateway.library(previous: QqShelf, plan: QqReadPlan = QqReadPlan.all,
+                                      show: (QqShelf) -> Unit) = coroutineScope {
+    var shelf = previous
     fun publish(updated: QqShelf) {
         ensureActive()
         shelf = updated
         show(updated)
     }
-    val account = async { optional { api.accountProfile() } }
-    launch {
+    val account = if (plan.profile) async { optional { api.accountProfile() } } else null
+    if (account != null) launch {
         val membership = async { optional { call("VipLogin.VipLoginInter", "vip_login_base", JSONObject()) } }
         val profile = account.await()
         if (profile != null) publish(shelf.copy(name = profile.nickname.ifBlank { shelf.name },
@@ -167,19 +153,31 @@ internal suspend fun QqGateway.library(previous: QqShelf, show: (QqShelf) -> Uni
         val vip = membership.await()
         if (profile != null || vip != null) publish(shelf.copy(benefits = mergeVip(profile?.benefits, vip)))
     }
-    val who = async { optional { collectionId(account.await()?.collectionId) } }
-    for (group in QqGroup.entries) launch {
-        val uid = who.await()
-        val page = if (uid == null) null else optional {
-            withContext(Dispatchers.IO) { readPersonal(group, uid, ::call, ::playlist) }
+    if (plan.groups.isNotEmpty()) launch {
+        val id = try {
+            collectionId(account?.await()?.collectionId)
+        } catch (e: Exception) {
+            val reason = e.qqIssue(QqProblem.ACCOUNT_ID)
+            for (group in plan.groups) publish(shelf.withPanel(group, QqResult(), reason))
+            return@launch
         }
-        publish(if (page == null) shelf.copy(missing = shelf.missing + group) else when (group) {
-            QqGroup.SAVED -> shelf.copy(saved = page.playlists)
-            QqGroup.ALBUMS -> shelf.copy(albums = page.albums)
-            QqGroup.ARTISTS -> shelf.copy(artists = page.artists)
-        })
+        for (group in plan.groups) launch {
+            try {
+                val page = withContext(Dispatchers.IO) { readPersonal(group, id, ::call, ::playlist) }
+                publish(shelf.withPanel(group, page, null))
+            } catch (e: Exception) {
+                val partial = (e as? QqPanelFailure)?.partial ?: QqResult()
+                publish(shelf.withPanel(group, partial, e.qqIssue()))
+            }
+        }
     }
-    val directory = optional { api.directory() }
-    if (directory != null) publish(shelf.copy(lists = directory))
-    directory != null
+    if (plan.directory) {
+        try {
+            val lists = api.directory()
+            publish(shelf.copy(lists = lists, directoryIssue = null))
+        } catch (e: Exception) {
+            publish(shelf.copy(directoryIssue = e.qqIssue()))
+        }
+    }
+    Unit
 }

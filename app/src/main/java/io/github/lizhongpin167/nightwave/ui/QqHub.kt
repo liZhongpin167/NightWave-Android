@@ -24,12 +24,30 @@ internal val LocalCardParent = staticCompositionLocalOf { "" }
 internal fun qqArtKey(page: String, artist: Boolean, id: String): String? =
     if (id.isBlank()) null else "qq-art:$page:" + (if (artist) "artist:" else "album:") + id
 
+internal fun qqPlaylistKey(page: String, id: String): String? =
+    if (id.isBlank()) null else "qq-art:$page:playlist:$id"
+
 internal val LocalQqHub = staticCompositionLocalOf<QqHub?> { null }
 
+internal data class QqPlayerOrigin(val route: String, val fromSources: Boolean, val fromAlbums: Boolean)
+
 internal data class QqPlace(val key: String, val kind: QqKind?, val card: QqCard, val list: MusicPlaylistSummary?,
-                            val section: QqLibrarySection? = null, val fromPage: String = "") {
+                            val section: QqLibrarySection? = null, val fromPage: String = "",
+                            val albumTravelKey: String? = null) {
+    // A preview of the previous visit can be composed while the child is still on screen.
+    // Collapse the title for that visit only.
+    var compact by mutableStateOf(false)
+        private set
+    fun updateCompact(current: QqPlace?, restoring: Boolean, collapsed: Boolean) {
+        // The same playlist can have multiple visits. A preview or an exiting
+        // page keeps its last real cover until that exact visit becomes active.
+        if (current === this && !restoring) compact = collapsed
+    }
+    // Belongs to this visit, not to the artist id or the whole account.
+    var playerOrigin: QqPlayerOrigin? = null
     @Composable fun label() = when {
         section != null -> word(section.label)
+        list != null && compact -> list.displayName()
         list != null -> word(R.string.qq_playlist)
         kind != null -> qqDiscoveryTitle(kind)
         else -> word(R.string.q4_search)
@@ -46,35 +64,60 @@ internal sealed interface QqPrompt {
 }
 
 internal class QqHub(val vm: QqLibrary, val gateway: QqGateway, private val release: (String) -> Unit,
-                     private val visit: (String) -> Unit) {
+                     private val visit: (String) -> Unit,
+                     private val playerOrigin: () -> QqPlayerOrigin? = { null }) {
+    var likedArtwork by mutableStateOf("")
+    val homeArtwork = QqHomeArtwork(gateway)
     private var serial = 0L
     private val path = mutableStateListOf<QqPlace>()
     var prompt by mutableStateOf<QqPrompt?>(null)
     private var leaving by mutableStateOf<QqPlace?>(null)
     fun here(key: String) = path.lastOrNull { it.key == key } ?: leaving?.takeIf { it.key == key }
     fun parent() = path.getOrNull(path.lastIndex - 1)?.key.orEmpty()
+    val current get() = path.lastOrNull()
+    fun playlistCover(from: String, to: String): Boolean {
+        fun QqPlace.coverFrom(parent: String) =
+            fromPage == parent && (list != null || albumTravelKey != null)
+        return here(from)?.coverFrom(to) == true || here(to)?.coverFrom(from) == true
+    }
+
+    fun playlistArtist(from: String, to: String): Boolean {
+        val a = here(from) ?: return false
+        val b = here(to) ?: return false
+        return (a.list != null && b.kind == QqKind.ARTIST && b.fromPage == from) ||
+            (b.list != null && a.kind == QqKind.ARTIST && a.fromPage == to)
+    }
     fun clear() {
         leaving = path.lastOrNull()
         path.forEach { release(it.key) }
         path.clear()
         prompt = null
     }
-    fun pop(): String {
+    fun pop(rendered: String): String {
+        // Two callbacks can arrive before the header and the back handler recompose.
+        // A back event belongs to its rendered visit, never the parent it just revealed.
+        val top = path.lastOrNull() ?: return ""
+        if (top.key != rendered || vm.screen.value.gateway !== gateway) return top.key
         leaving = path.removeLastOrNull()?.also { release(it.key) }
         val next = path.lastOrNull()
         next?.list?.let { if (it.id != vm.screen.value.opened?.id) vm.open(it) }
         return next?.key.orEmpty()
     }
     private fun push(kind: QqKind?, card: QqCard, list: MusicPlaylistSummary? = null,
-                     section: QqLibrarySection? = null) {
+                     section: QqLibrarySection? = null, albumTravelKey: String? = null) {
         if (vm.screen.value.gateway !== gateway) return
         prompt = null
-        if (path.lastOrNull()?.let {
+        // Resolve only after a multi-artist choice is confirmed. Opening the same
+        // artist from the player still needs its own visit above the original one.
+        val origin = playerOrigin()
+        if (origin == null && path.lastOrNull()?.let {
             it.section == section && it.kind == kind && it.card.id == card.id && it.list?.id == list?.id
         } == true) {
             visit(path.last().key); return
         }
-        val dest = QqPlace("qq:" + (++serial), kind, card, list, section, path.lastOrNull()?.key.orEmpty())
+        val dest = QqPlace("qq:" + (++serial), kind, card, list, section, path.lastOrNull()?.key.orEmpty(),
+            albumTravelKey)
+        dest.playerOrigin = origin
         if (path.size >= 18) release(path.removeAt(0).key)
         path.add(dest)
         if (list != null) vm.open(list)
@@ -84,13 +127,15 @@ internal class QqHub(val vm: QqLibrary, val gateway: QqGateway, private val rele
     fun explore(kind: QqKind) = open(kind, QqCard("", ""))
     fun search() = push(null, QqCard("", ""))
     fun library(section: QqLibrarySection) = push(null, QqCard("", ""), section = section)
-    fun playlist(item: MusicPlaylistSummary) = push(null, QqCard(item.id.value, item.title), item)
+    fun playlist(item: MusicPlaylistSummary) = push(null, QqCard(item.id.value, item.title),
+        item.forVisit(vm.screen.value.shelf.lists))
     fun artists(track: Track) {
         val rows = track.qqRefs().artists
         if (rows.size == 1) open(QqKind.ARTIST, rows.first())
         else if (rows.isNotEmpty()) prompt = QqPrompt.Artist(rows)
     }
-    fun album(track: Track) { track.qqRefs().album?.let { open(QqKind.ALBUM, it) } }
+    fun openAlbum(album: QqCard, albumTravelKey: String?) =
+        push(QqKind.ALBUM, album, albumTravelKey = albumTravelKey)
 }
 
 @Composable internal fun QqHub.Controls(kind: QqKind, item: QqCard) {
@@ -126,11 +171,13 @@ internal class QqHub(val vm: QqLibrary, val gateway: QqGateway, private val rele
     }
 }
 
-@Composable internal fun QqHub.Menu(track: Track, close: () -> Unit) {
+@Composable internal fun QqHub.Menu(track: Track, albumTravelKey: String? = null, close: () -> Unit) {
     if (track.sourceId != gateway.owner) return
-    val refs = remember(track.metadataKey) { track.qqRefs() }
+    val refs = remember(track) { track.qqRefs() }
     if (refs.artists.isNotEmpty()) MenuChoice({ Text(word(R.string.q4_artist)) }, { close(); artists(track) }, icon = Icons.Outlined.Person)
-    if (refs.album != null) MenuChoice({ Text(word(R.string.q4_album)) }, { close(); album(track) }, icon = WaveIcons.Album)
+    refs.album?.let { album ->
+        MenuChoice({ Text(word(R.string.q4_album)) }, { close(); openAlbum(album, albumTravelKey) }, icon = WaveIcons.Album)
+    }
     if ((track.metadataKey.substringBefore('|').toLongOrNull() ?: 0) <= 0) return
     val state by vm.screen.collectAsStateWithLifecycle()
     if (state.shelf.lists.any { it.dirId == 201 }) MenuChoice({ Text(word(R.string.q4_heart)) },
@@ -155,10 +202,15 @@ internal val LocalQqList = staticCompositionLocalOf<MusicPlaylistSummary?> { nul
     val shelf = state.shelf
     val res = language().res
     val close = { prompt = null }
-    fun apply(list: MusicPlaylistSummary?, block: suspend QqEdits.() -> Unit) {
+    fun apply(list: MusicPlaylistSummary?, like: QqLikeChange? = null, block: suspend QqEdits.() -> Unit) {
         if (state.writing || vm.screen.value.writing) return
-        vm.change(gateway, list, block) { ok ->
-            player.message.value = res.getString(if (ok) R.string.q4_changed else R.string.q4_failed)
+        vm.change(gateway, list, like, block) { result ->
+            player.message.value = res.getString(when (result) {
+                QqWriteResult.CONFIRMED -> R.string.q4_changed
+                QqWriteResult.REJECTED -> R.string.qq_write_rejected
+                QqWriteResult.INVALID -> R.string.qq_write_invalid
+                QqWriteResult.UNKNOWN -> if (like != null) R.string.qq_like_unverified else R.string.q4_failed
+            })
         }
         close()
     }
@@ -196,15 +248,19 @@ internal val LocalQqList = staticCompositionLocalOf<MusicPlaylistSummary?> { nul
         }
         is QqPrompt.Confirm -> VoyageDialog(close, { Text(word(what.title)) },
             { Text(what.text + "\n\n" + word(R.string.q4_confirm_cloud)) }, {
-                if (!state.writing) WaveTextButton({ apply(what.affected, what.submit) }) { Text(word(what.title)) }
+                if (!state.writing) WaveTextButton({ apply(what.affected, block = what.submit) }) { Text(word(what.title)) }
                 else CircularProgressIndicator()
             }, { WaveTextButton(close) { Text(word(R.string.cancel)) } })
         is QqPrompt.Like -> {
             val list = shelf.lists.firstOrNull { it.dirId == 201 }
-            var liked by remember(what) { mutableStateOf<Boolean?>(null) }
-            var failed by remember(what) { mutableStateOf(false) }
-            LaunchedEffect(what) {
-                try { liked = what.track.remoteId in vm.likedSongs(gateway, requireNotNull(list)) }
+            var attempt by remember(what) { mutableIntStateOf(0) }
+            val liked = state.likeStatus(what.track)
+            var failed by remember(what, list?.id, attempt) { mutableStateOf(false) }
+            LaunchedEffect(what, list?.id, attempt) {
+                try {
+                    vm.checkLike(gateway, requireNotNull(list), what.track)
+                    failed = vm.screen.value.likeStatus(what.track) == null
+                }
                 catch (e: CancellationException) { throw e }
                 catch (_: Exception) { failed = true }
             }
@@ -212,14 +268,15 @@ internal val LocalQqList = staticCompositionLocalOf<MusicPlaylistSummary?> { nul
             VoyageDialog(close, { Text(word(action)) }, {
                 Column { Text(what.track.title)
                     Spacer(Modifier.height(8.dp))
-                    if (failed) Text(word(R.string.qq_read_error))
+                    if (failed && liked == null) Text(word(R.string.qq_like_read))
                     else if (liked == null) LinearProgressIndicator(Modifier.fillMaxWidth())
                     else Text(word(R.string.q4_confirm_cloud))
                 }
             }, {
-                if (list != null && liked != null && !state.writing) WaveTextButton({
+                if (failed && liked == null && !state.writing) WaveTextButton({ attempt++ }) { Text(word(R.string.qq_retry)) }
+                else if (list != null && liked != null && !state.writing) WaveTextButton({
                     val save = liked == false
-                    apply(list) { song(list, what.track, save) }
+                    apply(list, QqLikeChange(what.track.remoteId, save)) { song(list, what.track, save) }
                 }) { Text(word(action)) }
             }, { WaveTextButton(close) { Text(word(R.string.cancel)) } })
         }

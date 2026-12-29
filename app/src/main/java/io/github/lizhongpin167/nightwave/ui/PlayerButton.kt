@@ -44,7 +44,9 @@ internal fun PlayerButton(
     iconSize: Dp = 24.dp,
     enabled: Boolean = true,
     cue: TouchCue = TouchCue.Tap,
-    trackKey: Any? = null
+    trackKey: Any? = null,
+    modifier: Modifier = Modifier,
+    transport: PlayerTransportMotion.Link? = null
 ) {
     val lightGlass = isLightGlass()
     val spokenLabel=displayLabel(label)
@@ -67,21 +69,8 @@ internal fun PlayerButton(
     val press = animateFloatAsState(if (pressed) 1f else 0f,
         timing.transition(if (!motion) 0 else if (pressed) NightMotion.PRESS else 180), label = "button press")
 
-    Box(
-        Modifier.size(size).then(if(enabled) Modifier.fluid() else Modifier).clip(CircleShape).waterTap(pulse, foreground)
-            .clickable(interactionSource = interactions, indication = null, enabled = enabled,
-                role = Role.Button, onClick = {
-                    if (!nested && motion && timing.enabled) scope.launch { pulse.pulse() }
-                    if (icon == WaveIcons.FavoriteBorder) heartTap[0] = android.os.SystemClock.elapsedRealtime() + 8000L
-                    touch.play(cue)
-                    onClick()
-                })
-            .semantics {
-                contentDescription = spokenLabel
-                if (spokenState != null) stateDescription = spokenState
-            },
-        contentAlignment = Alignment.Center
-    ) {
+    val face: @Composable () -> Unit = {
+        val symbol = transport?.symbol ?: Modifier
         Box(
             Modifier.size(if(glass) size else size - 4.dp).graphicsLayer {
                 scaleX = 1f - (if(glass) 0f else .10f) * press.value
@@ -96,14 +85,31 @@ internal fun PlayerButton(
         ) {
             when (icon) {
                 WaveIcons.Pause, WaveIcons.PlayArrow ->
-                    TideTransport(icon == WaveIcons.Pause, foreground, iconSize, motion)
+                    TideTransport(icon == WaveIcons.Pause, foreground, iconSize, motion, symbol)
                 WaveIcons.FavoriteBorder, WaveIcons.Favorite -> androidx.compose.runtime.key(trackKey) {
                     TideHeart(icon == WaveIcons.Favorite, foreground, iconSize, motion, celebrate)
                 }
                 else -> Crossfade(icon, animationSpec = timing.transition(if (motion) 125 else 0), label = "button symbol") {
-                    Icon(it, contentDescription = null, modifier = Modifier.size(iconSize), tint = foreground)
+                    Icon(it, contentDescription = null, modifier = symbol.size(iconSize), tint = foreground)
                 }
             }
         }
     }
+    transport?.mirror(size, face)
+    Box(
+        modifier.then(transport?.surface ?: Modifier).size(size)
+            .then(if(enabled) Modifier.fluid() else Modifier).clip(CircleShape).waterTap(pulse, foreground)
+            .clickable(interactionSource = interactions, indication = null, enabled = enabled,
+                role = Role.Button, onClick = {
+                    if (!nested && motion && timing.enabled) scope.launch { pulse.pulse() }
+                    if (icon == WaveIcons.FavoriteBorder) heartTap[0] = android.os.SystemClock.elapsedRealtime() + 8000L
+                    touch.play(cue)
+                    onClick()
+                })
+            .semantics {
+                contentDescription = spokenLabel
+                if (spokenState != null) stateDescription = spokenState
+            },
+        contentAlignment = Alignment.Center
+    ) { face() }
 }

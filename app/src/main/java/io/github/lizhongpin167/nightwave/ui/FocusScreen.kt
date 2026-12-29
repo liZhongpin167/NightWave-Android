@@ -210,7 +210,7 @@ private fun FocusControls(track: Track, playing: Playing, model: PlayerPort, mot
         PlayerStep(playing,model,motion,false,foreground=Color.White)
         PlaybackToggle(playing, model, motion, Color.White.copy(alpha = .18f), Color.White)
         PlayerStep(playing,model,motion,true,foreground=Color.White)
-        model.actions.favorite?.let { favorite ->
+        if (!track.providerManaged) model.actions.favorite?.let { favorite ->
             PlayerButton(if (track.favorite) WaveIcons.Favorite else WaveIcons.FavoriteBorder,
                 if (track.favorite) "取消收藏" else "收藏", motion, { favorite(track) }, trackKey = track.id, foreground = Color.White)
         }

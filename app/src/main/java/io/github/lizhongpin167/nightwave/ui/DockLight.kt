@@ -7,6 +7,13 @@ import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.unit.dp
+import androidx.compose.material3.MaterialTheme
 import io.github.lizhongpin167.nightwave.data.Appearance
 import kotlinx.coroutines.delay
 import kotlin.math.abs
@@ -39,6 +46,42 @@ internal fun Appearance.dockIntensity(): Float =
 
 internal class DockLight(val lead: State<Color>, val echo: State<Color>, val amount: Float)
 internal val LocalDockLight = compositionLocalOf<DockLight?> { null }
+
+// Paint the unbroken halo behind both panes, then the brighter reflection
+// inside each rim, below its controls. A moving finger only changes the matrix.
+@Composable internal fun Modifier.dockPool(field: DockPressure, amount: Float): Modifier {
+    if (field === NoDockPressure || amount <= 0f) return this
+    val light = LocalDockLight.current
+    val accent = MaterialTheme.colorScheme.primary
+    val pale = isLightGlass()
+    var origin by remember { mutableStateOf(Offset.Zero) }
+    return onGloballyPositioned { origin = it.positionInWindow() }.drawWithCache {
+        val tint = if (light == null) accent else {
+            val lead = light.lead.value
+            lerp(accent, lead, light.amount * lead.alpha)
+        }
+        val pearl = lerp(tint, Color.White, if (pale) .2f else .62f)
+        val base = 160.dp.toPx()
+        val glow = Brush.radialGradient(
+            0f to pearl.copy(alpha = if (pale) .16f else .26f),
+            .3f to tint.copy(alpha = .15f),
+            .64f to tint.copy(alpha = .072f),
+            1f to tint.copy(alpha = 0f),
+            center = Offset.Zero, radius = base
+        )
+        onDrawBehind {
+            val alpha = field.strength * amount
+            if (alpha <= .001f) return@onDrawBehind
+            val point = field.centerInWindow - origin
+            val zoom = field.radiusPx / base
+            translate(point.x, point.y) {
+                scale(zoom, zoom, Offset.Zero) {
+                    drawCircle(glow, base, Offset.Zero, alpha = alpha)
+                }
+            }
+        }
+    }
+}
 
 @Composable
 internal fun rememberDockLight(art: String, tones: CoverTones?, amount: Float, motion: NightMotion): DockLight? {

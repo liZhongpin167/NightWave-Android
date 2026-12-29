@@ -20,9 +20,9 @@ android {
         applicationId = "io.github.lizhongpin167.nightwave"
         minSdk = 26
         targetSdk = 36
-        versionCode = 130
-        buildConfigField("boolean", "PUBLIC_BETA", "true")
-        versionName = "1.0.0"
+        versionCode = 131
+        buildConfigField("boolean", "PUBLIC_BETA", "false")
+        versionName = "1.1.0"
         val beta = providers.gradleProperty("nightwaveTabletQa").orNull == "1"
         val trial = providers.gradleProperty("nightwaveFormalTrial").orNull == "1"
         require(!trial || !beta)

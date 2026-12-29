@@ -23,6 +23,22 @@ class ShelfCacheTest {
         assertNull(open().read("saved","first",100+MAX_AGE_MS))
         assertTrue(folder.root.listFiles()!!.isEmpty())
     }
+    @Test fun profileSurvivesOfflineButNeverCrossesLoginGenerations() {
+        val row = Row("Spotify", "Example", null, "https://example.org/avatar", ownerId = "42")
+        val entry = CachedShelf("first", 100, Shelf(listOf(row), 1, 1))
+        val later = 100L + 7 * MAX_AGE_MS
+        assertTrue(open().put("profile", entry))
+        val cached = requireNotNull(open().read("profile", "first", later))
+        assertFalse(cached.fresh(later))
+        assertEquals(row.subtitle, cached.shelf.rows.single().subtitle)
+        assertEquals(row.image, cached.shelf.rows.single().image)
+        user = "second"
+        assertNull(open().read("profile", "second", later))
+        assertFalse(open().put("profile", entry))
+        assertTrue(open().put("profile", entry.copy(generation = "second")))
+        open().clear()
+        assertNull(open().read("profile", "second", later))
+    }
     @Test fun readsMinified087WithoutDroppingTypedRows() {
         val old = folder.newFile("orbit-library-v1.json")
         old.writeText("""{"a":"first","b":100,"c":{"a":[],"b":1,"c":0},

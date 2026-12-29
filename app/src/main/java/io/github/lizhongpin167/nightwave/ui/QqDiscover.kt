@@ -92,10 +92,11 @@ private fun QqCard.updated(info: QqCard?) = if (info == null) this else info.cop
     subtitle = info.subtitle.ifBlank { subtitle }, numericId = info.numericId.takeIf { it > 0 } ?: numericId
 )
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable internal fun QqDiscover(
     gateway: QqGateway, kind: QqKind, card: QqCard, player: PlayerModel, pad: PaddingValues,
     open: (QqKind, QqCard) -> Unit, playlist: (MusicPlaylistSummary) -> Unit,
-    actions: @Composable (QqCard) -> Unit
+    albumTravelKey: String? = null, actions: @Composable (QqCard) -> Unit
 ) = key(gateway.owner, kind, card.id) {
     val feed = rememberFeed(gateway, kind, card.id)
     val page = feed.current.rows
@@ -106,10 +107,16 @@ private fun QqCard.updated(info: QqCard?) = if (info == null) this else info.cop
     val inset = if (artist) Modifier.padding(horizontal = 18.dp) else Modifier
     val padding = if (artist) PaddingValues(top = pad.calculateTopPadding(), bottom = pad.calculateBottomPadding()) else pad
     val tracks = page.tracks
-    val width = LocalPageWidth.current
     val artists = kind == QqKind.SIMILAR
-    val columns = (width / if (artists) 134 else 176).coerceIn(if (artists && width >= 360) 3 else 2, 6)
-    val scroll = rememberLazyListState()
+    val grid = artists || kind == QqKind.ARTIST_ALBUMS
+    val tablet = LocalTablet.current && (artist || grid || album)
+    val width = if (tablet) minOf(DETAIL_WIDTH, LocalPageWidth.current) else LocalPageWidth.current
+    val columns = if (tablet && artists)
+        detailColumns(width, true, androidx.compose.ui.platform.LocalDensity.current.fontScale)
+    else (width / if (artists) 134 else 176).coerceIn(if (artists && width >= 360) 3 else 2, 6)
+    val loadingFirst = (feed.loading || feed.failed) && feed.current.number == 0
+    val scroll = if (tablet && grid) rememberGridVisitScroll(columns, 1, loadingFirst)
+        else rememberVisitScroll(loadingFirst)
     if (kind == QqKind.RADIO) LaunchedEffect(scroll, feed) {
         snapshotFlow {
             val layout = scroll.layoutInfo
@@ -121,24 +128,41 @@ private fun QqCard.updated(info: QqCard?) = if (info == null) this else info.cop
                 feed.load()
         }
     }
-    LazyColumn(Modifier.fillMaxSize(), state = scroll, contentPadding = padding) {
+    LazyColumn(Modifier.fillMaxSize().readingPane(tablet), state = scroll, contentPadding = padding) {
         if (artist && works != null) {
-            item { ArtistHero(header.title, header.cover, qqArtKey(LocalCardParent.current, true, card.id)) }
-            item {
-                Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically) {
-                    actions(header)
-                    if (tracks.isNotEmpty()) WaveTextButton({ player.play(tracks.first(), tracks) }) {
-                        Text(word(R.string.s_play))
-                    }
-                    WaveTextButton({ open(QqKind.SIMILAR, header) }) { Text(word(R.string.qq_disc_similar)) }
-                }
+            val portrait: @Composable () -> Unit = {
+                ArtistHero(header.title, header.cover, qqArtKey(LocalCardParent.current, true, card.id))
             }
-            item { Column(inset) { ArtistReleases(header, works, open) } }
+            val buttons: @Composable () -> Unit = {
+                actions(header)
+                if (tracks.isNotEmpty()) WaveTextButton({ player.play(tracks.first(), tracks) }) {
+                    Text(word(R.string.s_play))
+                }
+                WaveTextButton({ open(QqKind.SIMILAR, header) }) { Text(word(R.string.qq_disc_similar)) }
+            }
+            if (tablet) item("artist-summary") {
+                // Keep the shelf's state outside the Row/Column breakpoint.
+                val releases = rememberLazyListState()
+                TabletArtistSummary(portrait) {
+                    FlowRow(Modifier.fillMaxWidth().padding(vertical = 6.dp)) { buttons() }
+                    ArtistReleases(header, works, open, releases)
+                }
+            } else {
+                item { portrait() }
+                item {
+                    Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically) { buttons() }
+                }
+                item { Column(inset) { ArtistReleases(header, works, open) } }
+            }
             if (tracks.isNotEmpty()) item { Box(inset) { SectionLabel(word(R.string.qq_disc_popular)) } }
         } else if (album) {
             item {
-                AlbumHero(header.title, header.cover, qqArtKey(LocalCardParent.current, false, card.id))
+                // Keep the top gutter in the scrolling item, not over the viewport.
+                Spacer(Modifier.height(8.dp))
+                AlbumHero(header.title, header.cover, albumTravelKey ?: qqArtKey(LocalCardParent.current, false, card.id)) {
+                    actions(header)
+                }
                 if (page.artists.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState())) {
                     page.artists.forEach { singer ->
                         WaveTextButton({ open(QqKind.ARTIST, singer) }) { Text(singer.title + "  ›") }
@@ -148,8 +172,10 @@ private fun QqCard.updated(info: QqCard?) = if (info == null) this else info.cop
                 val summary = listOfNotNull(info.takeIf { it.isNotBlank() },
                     if (tracks.isNotEmpty() && !page.more) quantityLabel(R.plurals.song_count, tracks.size) else null)
                 if (summary.isNotEmpty()) Text(summary.joinToString("  ·  "), fontSize = 14.sp)
-                if (tracks.isNotEmpty()) PlaySelection(tracks, player, album = true, more = page.more)
-                actions(header)
+                if (tracks.isNotEmpty()) {
+                    PlaySelection(tracks, player, album = true, more = page.more)
+                    Spacer(Modifier.height(12.dp))
+                }
             }
         } else {
             if (kind == QqKind.RANK || kind == QqKind.SIMILAR || kind == QqKind.ARTIST_ALBUMS) item {
@@ -184,7 +210,8 @@ private fun QqCard.updated(info: QqCard?) = if (info == null) this else info.cop
         items(page.playlists, key = { "list:" + it.id.value }) { list ->
             val caption = list.creatorName?.takeIf { it.isNotBlank() }
                 ?: list.trackCount?.let { quantityLabel(R.plurals.song_count, it) }.orEmpty()
-            CatalogLine(CardRow(list.title, caption, "qq:playlist:" + list.id.value, list.artworkUrl)) { playlist(list) }
+            CatalogLine(CardRow(list.title, caption, "qq:playlist:" + list.id.value, list.artworkUrl),
+                qqPlaylistKey(LocalCardPage.current, list.id.value)) { playlist(list) }
         }
         items(page.ranks, key = { "chart:" + it.id }) { rank ->
             CatalogLine(CardRow(rank.title, rank.subtitle, "qq:chart:" + rank.id, rank.cover)) {
@@ -192,7 +219,9 @@ private fun QqCard.updated(info: QqCard?) = if (info == null) this else info.cop
             }
         }
         itemsIndexed(tracks, key = { i, song -> "$i:" + song.id }) { index, song ->
-            SongCell(index, tracks.size, inset) { TrackRow(song, player, { player.play(song, tracks, fromAlbum = album) }) }
+            SongCell(index, tracks.size, inset, groupMiuix = true) {
+                TrackRow(song, player, { player.play(song, tracks, fromAlbum = album) })
+            }
         }
         item {
             Column(inset.fillMaxWidth().padding(vertical = 14.dp), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -214,7 +243,8 @@ private fun QqCard.updated(info: QqCard?) = if (info == null) this else info.cop
 }
 
 @Composable private fun ArtistReleases(
-    artist: QqCard, feed: DiscoveryFeed, open: (QqKind, QqCard) -> Unit
+    artist: QqCard, feed: DiscoveryFeed, open: (QqKind, QqCard) -> Unit,
+    releases: LazyListState = rememberLazyListState()
 ) {
     val albums = feed.current.rows.albums
     when {
@@ -225,7 +255,7 @@ private fun QqCard.updated(info: QqCard?) = if (info == null) this else info.cop
                 Box(Modifier.weight(1f)) { SectionLabel(word(R.string.albums)) }
                 WaveTextButton({ open(QqKind.ARTIST_ALBUMS, artist) }) { Text(word(R.string.qq_disc_see_all)) }
             }
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+            LazyRow(state = releases, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                 items(albums.take(10), key = { it.id }) { release ->
                     LibraryArt(release.asRow(), false, Modifier.width(126.dp), qqArtKey(LocalCardPage.current, false, release.id)) { open(QqKind.ALBUM, release) }
                 }

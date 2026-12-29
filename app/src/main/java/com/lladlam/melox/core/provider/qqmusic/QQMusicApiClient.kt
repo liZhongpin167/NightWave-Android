@@ -24,11 +24,20 @@ data class QQMusicAccountProfile(
     internal val collectionId: String? = null,
 )
 
+// Keep transport codes, never a response body or account data, across the library boundary.
+internal class QQServiceError(val http: Int? = null, val business: Int? = null) :
+    IOException("QQ Music service error")
+
+internal fun String.asCollectionId(): String? = trim().takeIf { id ->
+    id.length in 1..256 && !id.equals("null", true) && id != "0" &&
+        id.none { it == ';' || it.isWhitespace() || it.isISOControl() }
+}
+
 // Only explicit public identifiers from the signed-in profile. Never infer one from a nickname or phone.
 internal fun collectionIdOf(vararg objects: JSONObject?): String? =
     objects.filterNotNull().firstNotNullOfOrNull { value ->
         listOf("encryptUin", "encrypt_uin", "euin").firstNotNullOfOrNull { key ->
-            (value.opt(key) as? String)?.trim()?.takeIf { it.isNotEmpty() && it != "null" && it.length <= 256 }
+            (value.opt(key) as? String)?.asCollectionId()
         }
     }
 
@@ -212,19 +221,14 @@ class QQMusicApiClient(
             .followRedirects(false).followSslRedirects(false).build() else httpClient
         transport.newCall(request).execute().use { response ->
             val body = requireNotNull(response.body).string()
-            if (!response.isSuccessful) throw IOException("QQ音乐请求失败：HTTP ${response.code}")
+            if (!response.isSuccessful) throw QQServiceError(http = response.code)
             if (body.isBlank()) throw IOException("QQ音乐返回了空响应")
             val root = JSONObject(body)
+            val top = root.optInt("code", 0)
+            if (top != 0) throw QQServiceError(business = top)
             val req = root.optJSONObject("req_0") ?: throw IOException("QQ音乐返回缺少 req_0")
-            if (root.optInt("code", 0) != 0) throw IOException("QQ service unavailable")
             val code = req.optInt("code", -1)
-            if (code != 0) {
-                throw IOException(
-                    req.optString("message")
-                        .ifBlank { req.optString("msg") }
-                        .ifBlank { "QQ音乐接口返回错误码 $code" },
-                )
-            }
+            if (code != 0) throw QQServiceError(business = code)
             return req.optJSONObject("data") ?: throw IOException("Missing QQ result")
         }
     }
