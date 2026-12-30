@@ -105,6 +105,20 @@ internal class QqGateway(
 
     suspend fun encryptedId(): String = collectionId(null)
 
+    // Collection APIs can reject a web session while Android login is still valid.
+    // Never derive the signed-in account from public search or the playlist owner.
+    internal suspend fun checkCollectionLogin(): String? = withContext(Dispatchers.IO) {
+        val info = api.postMusicu("music.UserInfo.userInfoServer", "GetLoginUserInfo", JSONObject(), androidRead = true)
+        for (key in listOf("code", "retCode", "retcode")) if (info.has(key)) {
+            val code = info.optInt(key, -1)
+            if (code != 0) throw QQServiceError(business = code)
+        }
+        val profile = info.optJSONObject("info")
+        val id = collectionIdOf(profile, info)
+        if (id != null) publicIdLock.withLock { session(); publicId = id }
+        id
+    }
+
     suspend fun collectionId(profileId: String?): String = publicIdLock.withLock {
         val user = session()
         publicId?.let { return@withLock it }
@@ -154,21 +168,65 @@ internal suspend fun QqGateway.library(previous: QqShelf, plan: QqReadPlan = QqR
         if (profile != null || vip != null) publish(shelf.copy(benefits = mergeVip(profile?.benefits, vip)))
     }
     if (plan.groups.isNotEmpty()) launch {
-        val id = try {
-            collectionId(account?.await()?.collectionId)
-        } catch (e: Exception) {
-            val reason = e.qqIssue(QqProblem.ACCOUNT_ID)
-            for (group in plan.groups) publish(shelf.withPanel(group, QqResult(), reason))
-            return@launch
+        // A single probe per sync, shared by the three panels. Nothing extra on
+        // a successful first read, network errors, rate limits or cancellation.
+        val probe = lazy {
+            async(Dispatchers.IO) { runCatching { checkCollectionLogin() } }
         }
-        for (group in plan.groups) launch {
-            try {
-                val page = withContext(Dispatchers.IO) { readPersonal(group, id, ::call, ::playlist) }
-                publish(shelf.withPanel(group, page, null))
-            } catch (e: Exception) {
-                val partial = (e as? QqPanelFailure)?.partial ?: QqResult()
-                publish(shelf.withPanel(group, partial, e.qqIssue()))
+        val lookup = runCatching { collectionId(account?.await()?.collectionId) }
+        suspend fun read(group: QqGroup, id: String, android: Boolean): QqResult =
+            withContext(Dispatchers.IO) {
+                readPersonal(group, id, { module, method, args ->
+                    api.postMusicu(module, method, args, androidRead = android)
+                }, ::playlist)
             }
+        suspend fun recover(group: QqGroup, issue: QqReadIssue, partial: QqResult) {
+            if (issue.problem !in setOf(QqProblem.ACCOUNT, QqProblem.ACCOUNT_ID) || issue.offset != 0) {
+                publish(shelf.withPanel(group, partial, if (issue.problem == QqProblem.ACCOUNT)
+                    issue.copy(problem = QqProblem.INCOMPLETE) else issue))
+                return
+            }
+            val login = probe.value.await()
+            login.exceptionOrNull()?.let {
+                if (it !is Exception) throw it
+                publish(shelf.withPanel(group, partial, it.qqIssue(QqProblem.SERVICE)))
+                return
+            }
+            // No auth verdict from a collection endpoint can override a good login check.
+            val id = login.getOrNull() ?: lookup.getOrNull()
+            val result = try {
+                if (id != null) try {
+                    val retried = read(group, id, true)
+                    return publish(shelf.withPanel(group, retried, null))
+                } catch (e: Exception) {
+                    val failure = e.qqIssue()
+                    if (failure.offset != 0 || failure.problem != QqProblem.ACCOUNT) throw e
+                }
+                if (group == QqGroup.ARTISTS) {
+                    val problem = if (id == null) QqProblem.ACCOUNT_ID else QqProblem.SERVICE
+                    return publish(shelf.withPanel(group, partial, issue.copy(problem = problem)))
+                }
+                withContext(Dispatchers.IO) {
+                    readPersonal(group, "", { _, _, args ->
+                        api.profileAssets(group == QqGroup.ALBUMS, args.getInt("offset"), args.getInt("size"))
+                    }, ::playlist)
+                }
+            } catch (e: Exception) {
+                val failure = e.qqIssue()
+                val reason = if (failure.problem == QqProblem.ACCOUNT) failure.copy(problem = QqProblem.SERVICE) else failure
+                return publish(shelf.withPanel(group, (e as? QqPanelFailure)?.partial ?: partial, reason))
+            }
+            publish(shelf.withPanel(group, result, null))
+        }
+        for (group in plan.groups) launch panel@{
+            val result = try {
+                read(group, lookup.getOrThrow(), false)
+            } catch (e: Exception) {
+                recover(group, e.qqIssue(if (lookup.isFailure) QqProblem.ACCOUNT_ID else QqProblem.FORMAT),
+                    (e as? QqPanelFailure)?.partial ?: QqResult())
+                return@panel
+            }
+            publish(shelf.withPanel(group, result, null))
         }
     }
     if (plan.directory) {

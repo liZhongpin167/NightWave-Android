@@ -167,6 +167,10 @@ internal fun parseQQMusicPhoneAuthResponse(
 
     cookies.putCanonical("qqmusic_uin", uin)
     cookies.putCanonical("qm_keyst", musicKey)
+    if (cookies.valueFor("login_type", "loginType").isNullOrBlank()) {
+        credentialObjects.firstValue("loginType", "login_type").toIntOrNull()?.takeIf { it > 0 }
+            ?.let { cookies.putCanonical("login_type", it.toString()) }
+    }
     // Optional public profile identifier returned by this login, never a credential fallback.
     credentialObjects.firstNotNullOfOrNull { collectionIdOf(it) }?.takeIf { it.matches(Regex("[A-Za-z0-9_=-]{1,256}")) }
         ?.let { cookies.putCanonical("euin", it) }

@@ -111,12 +111,16 @@ internal class QqEdits(
         currentCoroutineContext().ensureActive()
         // A successful HTTP response and envelope do not imply a successful business operation.
         var confirmed = response.has(status)
-        for (field in setOf(status, "code", "retCode", "retcode")) {
+        for (field in setOf(status, "code", "retCode", "retcode", "subcode")) {
             if (!response.has(field)) continue
             val raw = response.opt(field)?.toString()
             if (raw == "0") continue
             val code = raw?.toLongOrNull()
-            if (code != null && code != 0L) throw QqWriteRejected()
+            if (code != null && code != 0L) {
+                if (code in setOf(1000L, 104400L, 104401L))
+                    throw com.lladlam.melox.core.provider.qqmusic.QQServiceError(business = code.toInt())
+                throw QqWriteRejected()
+            }
             confirmed = false
         }
         for (field in response.keys()) {

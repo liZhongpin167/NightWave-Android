@@ -207,6 +207,7 @@ internal val LocalQqList = staticCompositionLocalOf<MusicPlaylistSummary?> { nul
         vm.change(gateway, list, like, block) { result ->
             player.message.value = res.getString(when (result) {
                 QqWriteResult.CONFIRMED -> R.string.q4_changed
+                QqWriteResult.ACCOUNT -> R.string.qq_panel_account
                 QqWriteResult.REJECTED -> R.string.qq_write_rejected
                 QqWriteResult.INVALID -> R.string.qq_write_invalid
                 QqWriteResult.UNKNOWN -> if (like != null) R.string.qq_like_unverified else R.string.q4_failed
@@ -258,26 +259,44 @@ internal val LocalQqList = staticCompositionLocalOf<MusicPlaylistSummary?> { nul
             var failed by remember(what, list?.id, attempt) { mutableStateOf(false) }
             LaunchedEffect(what, list?.id, attempt) {
                 try {
-                    vm.checkLike(gateway, requireNotNull(list), what.track)
+                    vm.checkLike(gateway, requireNotNull(list), what.track, retry = attempt > 0)
                     failed = vm.screen.value.likeStatus(what.track) == null
                 }
                 catch (e: CancellationException) { throw e }
                 catch (_: Exception) { failed = true }
             }
-            val action = when (liked) { true -> R.string.q4_unlike; false -> R.string.q4_like; null -> R.string.q4_heart }
+            // Freeze the intent before showing confirmation. A late page must never
+            // turn an Add button under the finger into an immediate Unlike.
+            var intent by remember(what, list?.id) { mutableStateOf(liked?.not()) }
+            val save = intent
+            val action = when (save) { true -> R.string.q4_like; false -> R.string.q4_unlike; null -> R.string.q4_heart }
+            val alreadyLiked = save == true && liked == true
             VoyageDialog(close, { Text(word(action)) }, {
-                Column { Text(what.track.title)
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    Text(what.track.title)
                     Spacer(Modifier.height(8.dp))
-                    if (failed && liked == null) Text(word(R.string.qq_like_read))
-                    else if (liked == null) LinearProgressIndicator(Modifier.fillMaxWidth())
-                    else Text(word(R.string.q4_confirm_cloud))
+                    when {
+                        alreadyLiked || (save == null && liked == true) -> Text(word(R.string.qq_like_present))
+                        save != null || liked == false -> Text(word(R.string.q4_confirm_cloud))
+                        failed -> Text(word(R.string.qq_like_read))
+                        else -> {
+                            Text(word(R.string.qq_like_checking))
+                            Spacer(Modifier.height(8.dp))
+                            LinearProgressIndicator(Modifier.fillMaxWidth())
+                        }
+                    }
                 }
             }, {
-                if (failed && liked == null && !state.writing) WaveTextButton({ attempt++ }) { Text(word(R.string.qq_retry)) }
-                else if (list != null && liked != null && !state.writing) WaveTextButton({
-                    val save = liked == false
-                    apply(list, QqLikeChange(what.track.remoteId, save)) { song(list, what.track, save) }
-                }) { Text(word(action)) }
+                if (list != null && !state.writing && !alreadyLiked) {
+                    if (save == null) {
+                        if (failed && liked == null) WaveTextButton({ attempt++ }) { Text(word(R.string.qq_retry)) }
+                        WaveTextButton({ intent = liked != true }) {
+                            Text(word(if (liked == true) R.string.q4_unlike else R.string.qq_like_add))
+                        }
+                    } else WaveTextButton({
+                        apply(list, QqLikeChange(QqSongKey(what.track), save)) { song(list, what.track, save) }
+                    }) { Text(word(action)) }
+                }
             }, { WaveTextButton(close) { Text(word(R.string.cancel)) } })
         }
     }

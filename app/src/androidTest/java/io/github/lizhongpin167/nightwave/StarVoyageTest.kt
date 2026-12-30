@@ -43,6 +43,8 @@ class StarVoyageTest {
             compose.onNode(hasText("Spotify") and hasClickAction()).performScrollTo().performClick()
             compose.waitForIdle()
             click("继续")
+            compose.onNodeWithText("Client ID").assertExists()
+            click("继续")
             click("继续")
             click("预测性返回")
             click("触感反馈")

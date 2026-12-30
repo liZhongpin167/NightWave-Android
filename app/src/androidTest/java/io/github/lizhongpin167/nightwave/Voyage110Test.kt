@@ -61,7 +61,14 @@ class Voyage110Test {
         compose.onNode(hasText("QQ 音乐") and hasClickAction()).assertIsSelected()
         tap("Spotify")
         tap("继续")
+        compose.onNodeWithText("Client ID").assertExists()
+        compose.onNodeWithText("选一个您喜欢的界面风格").assertDoesNotExist()
+        tap("稍后配置")
         compose.onNodeWithText("选一个您喜欢的界面风格").assertExists()
+        compose.onNodeWithContentDescription("上一步").performClick()
+        compose.onNodeWithText("Client ID").assertExists()
+        compose.onNodeWithContentDescription("上一步").performClick()
+        compose.onNode(hasText("Spotify") and hasClickAction()).assertIsSelected()
     }
 
     @Test fun englishFirstLaunchCanDeferConnection() {

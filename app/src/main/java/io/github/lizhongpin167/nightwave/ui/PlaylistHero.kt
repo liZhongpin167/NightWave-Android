@@ -155,8 +155,12 @@ internal val MusicPlaylistSummary.realCover: String
     val motion = LocalNightMotion.current
     val total = list.trackCount?.takeIf { it > 0 }
     val partial = state.trackError || state.loading
+    val checked = state.likes?.takeIf { list.dirId == 201 && it.listId == list.id.value &&
+        !state.loading && !state.trackError }?.checkedSongIds?.size
     val count = when {
         query.isNotBlank() -> quantityLabel(R.plurals.song_count, matches)
+        checked != null && checked > state.songs.size ->
+            language().res.getString(R.string.qq_likes_unavailable, state.songs.size, checked - state.songs.size)
         partial && total != null && state.songs.isEmpty() -> quantityLabel(R.plurals.song_count, total)
         partial && total != null && state.songs.size < total ->
             language().res.getString(R.string.qq_loaded, state.songs.size, total)

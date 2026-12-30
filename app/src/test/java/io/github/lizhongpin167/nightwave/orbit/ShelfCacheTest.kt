@@ -12,6 +12,40 @@ class ShelfCacheTest {
     private val saved=Shelf(List(746){Row("Track $it","Artist",null)},15,746)
     private val snapshot=CachedShelf("first",100,saved)
 
+    @Test fun savedDirectoryAndTwoCreatedPlaylistsReuseRowsAndInvalidateSeparately() {
+        val cache=open()
+        val keys=listOf("saved","lists","playlist_"+"a".repeat(22),"playlist_"+"b".repeat(22))
+        val entries=keys.mapIndexed { i, _ -> snapshot.copy(snapshot="v$i") }
+        keys.forEachIndexed { i,name -> assertTrue(cache.put(name,entries[i])) }
+        keys.forEachIndexed { i,name -> assertSame(entries[i],cache.read(name,"first",101)) }
+        cache.invalidate(keys[2],"first")
+        assertNull(cache.read(keys[2],"first",102))
+        assertSame(entries[3],cache.read(keys[3],"first",102))
+        val fresh=open()
+        assertNull(fresh.read(keys[2],"first",102))
+        for (i in listOf(0,1,3)) {
+            val disk=fresh.read(keys[i],"first",103)
+            assertEquals(entries[i],disk)
+            assertSame(disk,fresh.read(keys[i],"first",104))
+        }
+        user="next"
+        assertNull(cache.read("saved","first",105))
+        assertNull(cache.read(keys[3],"next",105))
+        fresh.clear()
+        assertNull(fresh.read("lists","next",106))
+    }
+
+    @Test fun warmTurnoverAndExpiryNeverExtendFreshness() {
+        val cache=open()
+        repeat(11) { assertTrue(cache.put("playlist_"+it.toString().padStart(22,'0'),snapshot)) }
+        val key="playlist_"+"0".repeat(22)
+        val revived=cache.read(key,"first",500)
+        assertNotSame(snapshot,revived)
+        assertEquals(snapshot,revived)
+        assertFalse(cache.read(key,"first",100+RECENT_MS)!!.fresh(100+RECENT_MS,RECENT_MS))
+        assertNull(cache.read(key,"first",100+MAX_AGE_MS))
+    }
+
     @Test fun coldReadAndExpiry(){
         assertNull(open().read("saved","first",100))
         assertTrue(open().put("saved",snapshot))

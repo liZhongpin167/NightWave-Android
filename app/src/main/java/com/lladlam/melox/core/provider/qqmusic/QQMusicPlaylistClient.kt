@@ -27,6 +27,7 @@ internal data class QQPlaylistPage(
     val rawCount: Int,
     val total: Long?,
     val hasMore: Boolean?,
+    val songIds: List<Long?>,
 )
 
 class QQMusicPlaylistClient(
@@ -107,7 +108,11 @@ class QQMusicPlaylistClient(
             flag.toBooleanStrictOrNull() ?: flag.toIntOrNull()?.let { it != 0 }
                 ?: throw IOException("Invalid playlist continuation")
         }
-        QQPlaylistPage(summary, tracks, songs.length(), total, more)
+        // Even an unavailable slot without a playable MID can carry a numeric catalog ID.
+        val ids = if (!liked) emptyList() else List(songs.length()) { i ->
+            songs.optJSONObject(i)?.let { firstLong(it, "id", "songid").takeIf { id -> id > 0 } }
+        }
+        QQPlaylistPage(summary, tracks, songs.length(), total, more, ids)
     }
 
     private fun parseSummary(item: JSONObject): MusicPlaylistSummary? {
@@ -175,21 +180,7 @@ class QQMusicPlaylistClient(
     private fun postMusicu(module: String, method: String, param: JSONObject): JSONObject {
         val session = sessionProvider()
         val comm = if (param.getInt("dirid") == 201) {
-            // Web CgiGetDiss keeps type (used by collection edits) separate from songtype.
-            JSONObject().put("ct", 19).put("cv", 0).put("format", "json")
-                .put("chid", "10003505").put("tmeAppID", "qqmusic").apply {
-                    if (session.isLoggedIn) {
-                        val loginType = session.cookie.split(';').asReversed().firstNotNullOfOrNull {
-                            when (it.substringBefore('=').trim()) {
-                                "loginType", "login_type" -> it.substringAfter('=', "").trim().toIntOrNull()
-                                else -> null
-                            }
-                        } ?: if (session.musicKey.startsWith("W_X")) 1 else 2
-                        put("qq", session.uin)
-                        put("authst", session.musicKey)
-                        put("tmeLoginType", loginType)
-                    }
-                }
+            session.collectionComm()
         } else {
             val gtk = hash33(session.musicKey)
             JSONObject()

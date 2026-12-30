@@ -39,7 +39,7 @@ class QqWriteResult131Test {
         assertEquals(QqWriteResult.CONFIRMED, submitQqChange({}, noRead))
         assertEquals(QqWriteResult.INVALID, submitQqChange({ throw IllegalArgumentException() }, noRead))
         assertEquals(QqWriteResult.REJECTED, submitQqChange({ throw QqWriteRejected() }, noRead))
-        assertEquals(QqWriteResult.REJECTED, submitQqChange({ throw QQServiceError(business = 1000) }, noRead))
+        assertEquals(QqWriteResult.ACCOUNT, submitQqChange({ throw QQServiceError(business = 1000) }, noRead))
         assertEquals(QqWriteResult.REJECTED, submitQqChange({ throw QQServiceError(http = 429) }, noRead))
     }
 

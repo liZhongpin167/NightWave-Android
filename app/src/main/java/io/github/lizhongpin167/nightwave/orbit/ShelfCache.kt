@@ -53,6 +53,15 @@ internal class ShelfCache(private val dir:File, legacyDir:File=dir,private val a
     private val legacy=File(legacyDir,"orbit-library-v1.json")
     private val gson=Gson()
     private companion object { val lock=Any() }
+    // Per Vault, bounded across saved tracks, the directory and each individual
+    // playlist. Never extend timestamps on reads or bypass snapshot_id checks.
+    private val memory=LinkedHashMap<String,CachedShelf>(8,.75f,true)
+    private fun remember(section:String, entry:CachedShelf) {
+        if (section!="saved" && section!="lists" && !section.startsWith("playlist_")) return
+        memory[section]=entry
+        while (memory.size>10 || memory.values.sumOf { it.shelf.rows.size }>24_000)
+            memory.remove(memory.keys.first())
+    }
     private fun path(section:String):File {
         require(section.matches(Regex("[A-Za-z_]{1,48}|playlist_[a-zA-Z0-9]{22}")))
         return File(dir,"orbit-shelf-$section.json")
@@ -77,6 +86,10 @@ internal class ShelfCache(private val dir:File, legacyDir:File=dir,private val a
 
     fun read(section:String,key:String,now:Long):CachedShelf?=synchronized(lock){
         if(active()!=key)return null
+        memory[section]?.let {
+            if(it.generation==key && it.fresh(now,MAX_AGE_MS)) return it
+            memory.remove(section)
+        }
         if (section=="lists" || section=="saved") migrate(key,now)
         val file=path(section)
         if (!file.isFile) return null
@@ -91,7 +104,7 @@ internal class ShelfCache(private val dir:File, legacyDir:File=dir,private val a
             file.delete()
             return null
         }
-        runCatching { snap.takeIf { it.complete() } }.getOrNull()
+        runCatching { snap.takeIf { it.complete() } }.getOrNull()?.also { remember(section,it) }
     }
 
     fun put(section:String,snapshot:CachedShelf):Boolean=runCatching {
@@ -110,6 +123,7 @@ internal class ShelfCache(private val dir:File, legacyDir:File=dir,private val a
                 } catch (_:AtomicMoveNotSupportedException) {
                     Files.move(temp.toPath(), file.toPath(), REPLACE_EXISTING)
                 }
+                remember(section,snapshot)
                 if (section.startsWith("playlist_")) {
                     val others=dir.listFiles()?.filter {
                         it != file && it.name.startsWith("orbit-shelf-playlist_") && it.extension=="json"
@@ -117,7 +131,10 @@ internal class ShelfCache(private val dir:File, legacyDir:File=dir,private val a
                     var size=file.length()
                     others.forEachIndexed { i, old ->
                         size+=old.length()
-                        if (i>=15 || size>32L*1024*1024 || snapshot.time-old.lastModified()>MAX_AGE_MS) old.delete()
+                        if (i>=15 || size>32L*1024*1024 || snapshot.time-old.lastModified()>MAX_AGE_MS) {
+                            memory.remove(old.nameWithoutExtension.removePrefix("orbit-shelf-"))
+                            old.delete()
+                        }
                     }
                 }
                 true
@@ -126,10 +143,14 @@ internal class ShelfCache(private val dir:File, legacyDir:File=dir,private val a
     }.getOrDefault(false)
 
     fun invalidate(section:String,key:String) = synchronized(lock) {
-        if (active()==key) path(section).delete()
+        if (active()==key) {
+            memory.remove(section)
+            path(section).delete()
+        }
     }
 
     fun clear()=synchronized(lock) {
+        memory.clear()
         legacy.delete()
         dir.listFiles()?.filter { it.name.startsWith("orbit-shelf-") && it.extension=="json" }
             ?.forEach { it.delete() }

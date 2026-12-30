@@ -105,14 +105,14 @@ internal class QqAccount(private val secrets: Secrets) {
     fun gateway(owner: String): QqGateway = QqGateway(owner) { requireOwner(owner) }
 
     suspend fun likedRows(owner: String, list: MusicPlaylistSummary, reader: QqLikedReader,
-                          update: (List<Track>) -> Unit) {
+                          update: suspend (List<Track>) -> Unit) {
         require(list.dirId == 201)
         val api = QQMusicPlaylistClient({ requireOwner(owner) })
-        reader.read({ offset ->
-            val page = api.pageAt(list, offset, LIKED_PAGE)
+        reader.readVerified({ offset, size ->
+            val page = api.pageAt(list, offset, size)
             val rows = withContext(Dispatchers.Default) { page.tracks.map { it.nightTrack(owner) } }
             if (!owns(owner)) throw IOException("QQ Music session changed")
-            LikedPage(rows, page.rawCount, page.total, page.hasMore)
+            LikedPage(rows, page.rawCount, page.total, page.hasMore, page.songIds)
         }, update)
     }
 

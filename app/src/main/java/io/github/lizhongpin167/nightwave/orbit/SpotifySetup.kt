@@ -68,7 +68,7 @@ import io.github.lizhongpin167.nightwave.ui.Text
         val wide = maxWidth >= 740.dp
         val gap = Arrangement.spacedBy(14.dp)
         val form: @Composable () -> Unit = {
-            DeveloperId(c, editing) { replacing = it }
+            DeveloperId(c.client, c.hasGrant, c.canConfigure, editing, c::saveClient) { replacing = it }
             if (!editing || c.hasGrant || c.pending) Connection(c, account, signOut)
             if (!wide) SetupGuide(false)
             if (!c.connected) {
@@ -140,18 +140,49 @@ private val Mint = Color(0xff64f0ab)
     }
 }
 
-@Composable private fun DeveloperId(c: OrbitController, editing: Boolean, replace: (Boolean) -> Unit) {
-    var reveal by remember(editing, c.client) { mutableStateOf(false) }
-    var draft by remember(editing, c.client) { mutableStateOf("") }
+// First launch has no OrbitController yet. Use the same field and vault, without
+// starting a browser or player. Replay never reads or changes the real account.
+@Composable internal fun SpotifyVoyage(preview: Boolean, next: () -> Unit) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val vault = remember(preview) { if (preview) null else Vault(context) }
+    var client by remember(vault) { mutableStateOf(vault?.id.orEmpty()) }
+    val hasGrant = vault?.has == true
+    var replacing by remember(client) { mutableStateOf(false) }
+    Column(Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState())
+        .padding(horizontal = 20.dp, vertical = 12.dp), horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center) {
+        Column(Modifier.widthIn(max = 510.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            SpotifyHeader(word(R.string.s_settings), false)
+            DeveloperId(client, hasGrant, !preview && !hasGrant, replacing || client.isBlank(), { value ->
+                if (vault != null && !vault.has && validClientId(value)) {
+                    vault.configureClient(value)
+                    client = vault.id
+                }
+            }) { replacing = it }
+            SetupGuide(false)
+            if (preview || client.isNotBlank()) {
+                NightButton(next, Modifier.fillMaxWidth().heightIn(min = 50.dp), accent = Mint) {
+                    Text(word(R.string.action_continue))
+                }
+            } else WaveTextButton(next, Modifier.fillMaxWidth()) { Text(word(R.string.setup_later)) }
+        }
+    }
+}
+
+@Composable private fun DeveloperId(
+    client: String, hasGrant: Boolean, editable: Boolean, editing: Boolean,
+    saveClient: (String) -> Unit, replace: (Boolean) -> Unit
+) {
+    var reveal by remember(editing, client) { mutableStateOf(false) }
+    var draft by remember(editing, client) { mutableStateOf("") }
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { reveal = false }
     val focus = LocalFocusManager.current
-    val editable = c.canConfigure
     val valid = validClientId(draft)
     val invalid = editing && draft.isNotEmpty() && !valid
     val save: () -> Unit = {
         if (editable && valid) {
             focus.clearFocus()
-            c.saveClient(draft)
+            saveClient(draft)
             replace(false)
         }
     }
@@ -168,7 +199,7 @@ private val Mint = Color(0xff64f0ab)
                 }
             }
             OutlinedTextField(
-                value = when { editing -> draft; reveal -> c.client; else -> "•".repeat(16) },
+                value = when { editing -> draft; reveal -> client; else -> "•".repeat(16) },
                 onValueChange = { if (editing && editable) draft = it.trim() },
                 readOnly = !editing || !editable, singleLine = true,
                 modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp),
@@ -183,7 +214,7 @@ private val Mint = Color(0xff64f0ab)
                     }
                 })
             Hint(when {
-                c.hasGrant -> "已保存在本机。如需更换 Client ID，请先退出 Spotify 登录。"
+                hasGrant -> "已保存在本机。如需更换 Client ID，请先退出 Spotify 登录。"
                 !editing -> "Client ID 已保存在本机。"
                 invalid -> "请检查 Client ID，应为 32 位小写字母 a–f 和数字。"
                 else -> "只填写 Client ID。"
@@ -192,8 +223,8 @@ private val Mint = Color(0xff64f0ab)
                 NightButton(save, Modifier.fillMaxWidth().heightIn(min = 50.dp), enabled = editable && valid, accent = Mint) {
                     Text(word(R.string.s_save))
                 }
-                if (c.client.isNotBlank()) WaveTextButton({ replace(false) }) { Text(displayLabel("取消修改")) }
-            } else if (!c.hasGrant) {
+                if (client.isNotBlank()) WaveTextButton({ replace(false) }) { Text(displayLabel("取消修改")) }
+            } else if (!hasGrant) {
                 WaveTextButton({ replace(true) }, enabled = editable) { Text(word(R.string.s_client)) }
             }
         }

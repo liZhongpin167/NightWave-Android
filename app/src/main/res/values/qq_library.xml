@@ -12,7 +12,11 @@
     <string name="qq_write_rejected">QQ Music declined this change.</string>
     <string name="qq_write_invalid">The song or playlist details changed. Refresh and try again.</string>
     <string name="qq_like_unverified">Unable to confirm your liked songs. Check again later.</string>
-    <string name="qq_like_read">Could not load Liked Songs. Try again.</string>
+    <string name="qq_like_read">Could not load all liked songs. You can still add this track without removing an existing like.</string>
+    <string name="qq_like_checking">Checking your likes. You can also add this song now.</string>
+    <string name="qq_like_present">This song is already in Liked Songs.</string>
+    <string name="qq_like_add">Add to Liked Songs</string>
     <string name="qq_like_unknown">Check if this song is liked</string>
     <string name="qq_continue">Load more</string>
+    <string name="qq_likes_unavailable">%1$d tracks · %2$d more missing track details</string>
 </resources>

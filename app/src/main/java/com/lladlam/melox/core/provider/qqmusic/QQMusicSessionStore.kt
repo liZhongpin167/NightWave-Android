@@ -1,6 +1,8 @@
 // MiMo Music 1.3.1 / MeloX-Android, GPL-3.0. NightWave 2026-12-25: see THIRD_PARTY_NOTICES.md.
 package com.lladlam.melox.core.provider.qqmusic
 
+import org.json.JSONObject
+
 data class QQMusicSession(
     val cookie: String,
     val uin: String,
@@ -9,6 +11,21 @@ data class QQMusicSession(
     val isLoggedIn: Boolean
         get() = uin.isNotBlank() && musicKey.isNotBlank()
 }
+
+// The same login that reads directory 201 must identify its edits and collection queries.
+internal fun QQMusicSession.collectionComm(): JSONObject {
+    val comm = JSONObject().put("ct", 19).put("cv", 0).put("format", "json")
+        .put("chid", "10003505").put("tmeAppID", "qqmusic")
+    if (!isLoggedIn) return comm
+    val type = cookie.split(';').asReversed().firstNotNullOfOrNull {
+        when (it.substringBefore('=').trim().lowercase()) {
+            "logintype", "login_type" -> it.substringAfter('=', "").trim().toIntOrNull()?.takeIf { n -> n > 0 }
+            else -> null
+        }
+    } ?: if (musicKey.startsWith("W_X")) 1 else 2
+    return comm.put("qq", uin).put("authst", musicKey).put("tmeLoginType", type)
+}
+
 object QQMusicSessionStore {
     fun parse(cookie: String): QQMusicSession {
         val values = cookieValues(cookie)

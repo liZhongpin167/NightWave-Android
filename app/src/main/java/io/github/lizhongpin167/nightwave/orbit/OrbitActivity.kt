@@ -1054,7 +1054,7 @@ internal class OrbitController(val activity:ComponentActivity, private val resta
         }
     }
 
-    internal suspend fun playlistContents(item: Row): PlaylistRead {
+    internal suspend fun playlistContents(item: Row, onNetwork: () -> Unit = {}): PlaylistRead {
         val id=item.spotifyId("playlist")
         val s=session ?: throw Expired()
         return playlistReads.get(id) {
@@ -1064,6 +1064,7 @@ internal class OrbitController(val activity:ComponentActivity, private val resta
             val known=if(cached!=null && listsChecked>cached.time && now-listsChecked in 0 until RECENT_MS)
                 lists?.rows?.firstOrNull { it.uri==item.uri }?.snapshot else null
             syncPlaylist(cached,now,known,version={
+                onNetwork()
                 yieldToPlayer()
                 withContext(Dispatchers.IO) { s.call("/playlists/$id?fields=snapshot_id").str("snapshot_id") }
             },pages={ readLibrary(s,id) },save={ rows,version ->
@@ -1148,9 +1149,8 @@ internal class OrbitController(val activity:ComponentActivity, private val resta
         val visit=trail.revision
         work(Lane.BROWSE) {
             val opening="正在打开歌单…"
-            status=opening
             val page=try {
-                playlistContents(item)
+                playlistContents(item) { if (trail.revision==visit) status=opening }
             } catch(e:HttpError) {
                 if(e.status!=403 && e.status!=404) throw e
                 if(status==opening)status=""

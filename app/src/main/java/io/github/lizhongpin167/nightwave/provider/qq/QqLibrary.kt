@@ -330,24 +330,31 @@ internal class QqLibrary(application: Application) : AndroidViewModel(applicatio
             state.value = state.value.copy(writing = true)
             try {
                 if (like != null && (affected == null || affected.dirId != 201 ||
-                    state.value.shelf.lists.none { it.dirId == 201 && it.id == affected.id })) {
+                    state.value.shelf.lists.none { it.dirId == 201 && it.id == affected.id } ||
+                    !like.allowed(state.value.likes, gateway.owner, affected.id.value))) {
                     done(QqWriteResult.INVALID)
                     return@launch
                 }
                 val verify: (suspend () -> Boolean)? = if (like != null && affected != null) ({
                     // Bypass both memory and disk. A timed-out write must never be checked against pre-write rows.
-                    val current = affected.copy(trackCount = null)
-                    var ids: Set<String>? = null
-                    account.songs(gateway.owner, current) { rows -> ids = rows.mapTo(hashSetOf()) { it.remoteId } }
-                    state.value.gateway === gateway && ids?.let(like::matches) == true
+                    val reader = QqLikedReader()
+                    val matched = like.verifyFresh(reader) { publish ->
+                        account.likedRows(gateway.owner, affected, reader) { publish(it) }
+                    }
+                    state.value.gateway === gateway && matched
                 }) else null
                 val result = submitQqChange({ QqEdits(gateway).action() }, verify)
                 ensureActive()
                 if (owner != gateway.owner || state.value.gateway !== gateway) return@launch
+                if (affected != null &&
+                    (result == QqWriteResult.UNKNOWN || result == QqWriteResult.CONFIRMED)) {
+                    if (affected.dirId == 201) discardLikedQuery()
+                    playlists.evict(gateway.owner, affected.id.value)
+                    ensureActive()
+                    if (owner != gateway.owner || state.value.gateway !== gateway) return@launch
+                }
                 if (result != QqWriteResult.CONFIRMED) {
                     if (like != null && result == QqWriteResult.UNKNOWN) {
-                        discardLikedQuery()
-                        playlists.invalidate()
                         val current = state.value
                         state.value = if (current.opened?.dirId == 201)
                             current.copy(likes = null, loading = false, trackError = true)
@@ -357,11 +364,11 @@ internal class QqLibrary(application: Application) : AndroidViewModel(applicatio
                     return@launch
                 }
                 if (affected != null) {
-                    playlists.invalidate()
                     if (affected.dirId == 201) {
                         discardLikedQuery()
-                        val known = state.value.likes
-                        state.value = state.value.copy(likes = if (like == null) null else known?.confirmed(like))
+                        val known = state.value.likes?.takeIf { it.owner == gateway.owner && it.listId == affected.id.value }
+                            ?: QqLikes(gateway.owner, affected.id.value, emptySet(), false)
+                        state.value = state.value.copy(likes = if (like == null) null else known.confirmed(like))
                     }
                     if (state.value.opened?.id == affected.id) {
                         detail?.cancel()
@@ -379,8 +386,11 @@ internal class QqLibrary(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    suspend fun checkLike(gateway: QqGateway, list: MusicPlaylistSummary, track: Track) {
+    suspend fun checkLike(gateway: QqGateway, list: MusicPlaylistSummary, track: Track, retry: Boolean) {
         check(gateway === state.value.gateway && track.sourceId == gateway.owner && !state.value.writing)
+        val prior = likedQuery
+        // A failed 19-page scan should not restart for every unknown song.
+        if (!retry && prior?.gateway === gateway && prior.listId == list.id.value && prior.failed) return
         if (state.value.likeStatus(track) == null) readLikes(gateway, list).join()
     }
 
@@ -397,11 +407,9 @@ internal class QqLibrary(application: Application) : AndroidViewModel(applicatio
         if (showing()) state.value = state.value.copy(songs = query.visible, loading = true, trackError = false)
         query.job?.takeIf { it.isActive }?.let { return it }
         return viewModelScope.launch {
-            fun index(rows: List<Track>, complete: Boolean) =
-                QqLikes(gateway.owner, key, rows.mapTo(hashSetOf()) { it.remoteId }, complete)
             var latest: List<Track> = emptyList()
             try {
-                playlists.load(gateway.owner, list, query.failed, { rows ->
+                val verifiedIds = playlists.loadLikes(gateway.owner, list, query.failed, query.reader, { rows ->
                     latest = rows
                     if (rows.size >= query.visible.size) {
                         query.visible = rows
@@ -412,21 +420,27 @@ internal class QqLibrary(application: Application) : AndroidViewModel(applicatio
                         ensureActive()
                         publish(rows)
                         // Only fresh server rows (not stale disk previews) prove presence.
-                        state.value = state.value.copy(likes = index(rows, false))
+                        val partial = withContext(Dispatchers.Default) { QqLikes.index(gateway.owner, key, rows, false) }
+                        ensureActive()
+                        if (likedQuery === query) state.value = state.value.copy(likes = partial)
                     }
                 }
                 ensureActive()
                 if (likedQuery !== query) return@launch
                 query.visible = latest
                 query.failed = false
-                val current = state.value.copy(likes = index(latest, true))
+                val result = withContext(Dispatchers.Default) {
+                    QqLikes.index(gateway.owner, key, latest, verifiedIds == null, verifiedIds)
+                }
+                if (likedQuery !== query) return@launch
+                val current = state.value.copy(likes = result)
                 state.value = if (showing()) current.copy(loading = false, songs = latest, trackError = false) else current
             } catch (e: CancellationException) { throw e }
             catch (failure: Exception) {
                 if (!isActive || likedQuery !== query) return@launch
                 query.failed = true
                 android.util.Log.w("NightWaveQQ", "Liked read stopped: rows=" + query.visible.size +
-                    " type=" + failure.javaClass.simpleName)
+                    " issue=" + (failure as? QqLikedReadFailure)?.reason + " " + failure.qqIssue())
                 if (showing()) state.value = state.value.copy(loading = false, trackError = true)
             }
         }.also { query.job = it }

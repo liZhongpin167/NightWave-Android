@@ -77,7 +77,7 @@ import java.io.IOException
 }
 
 private enum class Stage(val title: String) {
-    Welcome("夜航"), Language("语言"), Letter("来信"), Source("从哪里开始听？"), Access("怎样接入？"), Servers("选择服务器"), Qq("连接 QQ 音乐"),
+    Welcome("夜航"), Language("语言"), Letter("来信"), Source("从哪里开始听？"), Access("怎样接入？"), Servers("选择服务器"), Account("连接账号"),
     Style("选一个您喜欢的界面风格"), Feel("试试指尖的节奏"), Profile("怎么称呼您？")
 }
 
@@ -162,9 +162,9 @@ internal enum class FirstStop(val source: MusicSource, val title: String, val de
         val scheme = MaterialTheme.colorScheme
         val glow = if (LocalFlowGlass.current) lerp(scheme.primary,Color(0xff9edfff),.4f) else scheme.primary
         val parent = when {
-            step == Stage.Qq -> Stage.Access
+            step == Stage.Account -> Stage.Access
             step == Stage.Style -> when {
-                stop == FirstStop.QQ -> Stage.Qq
+                stop.mode == ListeningMode.ONLINE -> Stage.Account
                 stop.server != null -> Stage.Servers
                 else -> Stage.Access
             }
@@ -212,13 +212,20 @@ internal enum class FirstStop(val source: MusicSource, val title: String, val de
                     ChooseLanguage(motion,glow,back) { if(step==shown) step=Stage.Letter }
                 } else if (shown==Stage.Letter) {
                     VoyageLetter(glow,motion,back) { if(step==shown) step=Stage.Source }
-                } else if (shown==Stage.Qq) {
-                    QqVoyage(preview, glow, { if (step == shown) back() }) {
+                } else if (shown==Stage.Account) {
+                    val previous = { if (step == shown) back() }
+                    val advance = {
                         if (step == shown) {
                             focus.clearFocus()
                             step = Stage.Style
                         }
                     }
+                    if (stop == FirstStop.SPOTIFY) {
+                        Column(Modifier.fillMaxSize().imePadding(), horizontalAlignment = Alignment.CenterHorizontally) {
+                            VoyageHeader(Stage.Account, true, previous)
+                            io.github.lizhongpin167.nightwave.orbit.SpotifyVoyage(preview, advance)
+                        }
+                    } else QqVoyage(preview, glow, previous, advance)
                 } else if (shown==Stage.Servers) {
                     ServerPortal(null, null, preview, { kind ->
                         if (shown == step) {
@@ -235,7 +242,7 @@ internal enum class FirstStop(val source: MusicSource, val title: String, val de
                         if (shown==step && !saving) {
                             when (shown) {
                                 Stage.Profile -> done()
-                                Stage.Access -> step=if (stop == FirstStop.QQ) Stage.Qq else Stage.Style
+                                Stage.Access -> step=if (stop.mode == ListeningMode.ONLINE) Stage.Account else Stage.Style
                                 else -> step=Stage.entries[shown.ordinal+1]
                             }
                         }
@@ -279,7 +286,7 @@ internal enum class FirstStop(val source: MusicSource, val title: String, val de
                                     }
                                 }
                             }
-                            Stage.Servers, Stage.Qq -> Unit
+                            Stage.Servers, Stage.Account -> Unit
                             Stage.Style -> Column(Modifier.fillMaxWidth()) {
                                 AppearanceChoices(draft, null, change, previews = true)
                             }
@@ -362,7 +369,7 @@ internal enum class FirstStop(val source: MusicSource, val title: String, val de
     }
 }
 
-@Composable private fun VoyageHeader(step: Stage, qq: Boolean, back: () -> Unit) {
+@Composable private fun VoyageHeader(step: Stage, online: Boolean, back: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
     Box(Modifier.fillMaxWidth().padding(horizontal=14.dp).heightIn(min=56.dp),contentAlignment=Alignment.Center) {
         WaveIconButton(back,Modifier.align(Alignment.CenterStart)) {
@@ -370,8 +377,8 @@ internal enum class FirstStop(val source: MusicSource, val title: String, val de
         }
         Row(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
             val progress = step.ordinal - 1 - (if (step >= Stage.Servers) 1 else 0) -
-                (if (step > Stage.Qq && !qq) 1 else 0)
-            repeat(Stage.entries.lastIndex - if (qq) 2 else 3) { i ->
+                (if (step > Stage.Account && !online) 1 else 0)
+            repeat(Stage.entries.lastIndex - if (online) 2 else 3) { i ->
                 Spacer(Modifier.size(20.dp,4.dp).background(
                     if (i<progress) scheme.primary else scheme.onBackground.copy(alpha=.22f),CircleShape))
             }
@@ -395,7 +402,7 @@ internal enum class FirstStop(val source: MusicSource, val title: String, val de
         else -> false
     }
     Column(Modifier.fillMaxSize().imePadding(), horizontalAlignment = Alignment.CenterHorizontally) {
-        VoyageHeader(Stage.Qq, true) { if (active) vm?.cancelCode() else back() }
+        VoyageHeader(Stage.Account, true) { if (active) vm?.cancelCode() else back() }
         BoxWithConstraints(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
             if (vm != null && state != null && !connected) {
                 CompositionLocalProvider(LocalPageWidth provides maxWidth.value.toInt()) {
@@ -461,7 +468,7 @@ internal enum class FirstStop(val source: MusicSource, val title: String, val de
         else passage.snapTo(horizon)
     }
     Column(Modifier.fillMaxSize().imePadding()) {
-        VoyageHeader(step, stop == FirstStop.QQ, back)
+        VoyageHeader(step, stop.mode == ListeningMode.ONLINE, back)
         BoxWithConstraints(Modifier.fillMaxWidth().weight(1f),contentAlignment=Alignment.Center) {
             val wide = maxWidth >= 744.dp && maxHeight >= 258.dp
             val height = maxHeight

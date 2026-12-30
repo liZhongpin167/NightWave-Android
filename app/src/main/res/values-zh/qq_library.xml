@@ -12,7 +12,11 @@
     <string name="qq_write_rejected">QQ 音乐未接受这次更改。</string>
     <string name="qq_write_invalid">歌曲或歌单信息已变化，请刷新后再试。</string>
     <string name="qq_like_unverified">暂时无法确认收藏状态，请稍后再查看。</string>
-    <string name="qq_like_read">未能读取「我喜欢」，请重试。</string>
+    <string name="qq_like_read">未能完整读取「我喜欢」。你可以直接添加这首歌，不会取消已有的喜欢。</string>
+    <string name="qq_like_checking">正在核对收藏状态，也可以直接添加。</string>
+    <string name="qq_like_present">这首歌已在「我喜欢」中。</string>
+    <string name="qq_like_add">添加到我喜欢</string>
     <string name="qq_like_unknown">查看收藏状态</string>
     <string name="qq_continue">继续加载</string>
+    <string name="qq_likes_unavailable">%1$d 首 · 另有 %2$d 首缺少歌曲信息</string>
 </resources>

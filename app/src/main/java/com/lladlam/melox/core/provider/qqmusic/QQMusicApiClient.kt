@@ -5,6 +5,7 @@ import com.lladlam.melox.core.music.model.MusicPlaylistSummary
 import com.lladlam.melox.core.music.model.MusicResourceId
 import com.lladlam.melox.core.music.model.MusicSource
 import java.io.IOException
+import io.github.lizhongpin167.nightwave.BuildConfig
 import java.util.Base64
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -183,10 +184,27 @@ class QQMusicApiClient(
         method: String,
         param: JSONObject,
         write: Boolean = false,
+        androidRead: Boolean = false,
     ): JSONObject {
         val session = sessionProvider()
         val gtk = hash33(session.musicKey)
-        val comm = JSONObject()
+        // Keep public browsing and editable playlists on their original request format.
+        val personal = when (module) {
+            "music.UserInfo.userInfoServer" -> method == "GetLoginUserInfo"
+            "music.musicasset.PlaylistFavRead" -> method == "CgiGetPlaylistFavInfo"
+            "music.musicasset.AlbumFavRead" -> method == "CgiGetAlbumFavInfo"
+            "music.concern.RelationList" -> method == "GetFollowSingerList"
+            "music.musicasset.PlaylistDetailWrite" -> write && param.optInt("dirId") == 201
+            else -> false
+        }
+        require(!androidRead || (personal && !write))
+        val likeWrite = personal && write
+        val androidClient = likeWrite || androidRead
+        val comm = if (personal) session.collectionComm().apply {
+            // Library reads use the web profile. Mutations use the Android protocol
+            // version already used for sign-in (PhoneProfile), never a second submission.
+            if (androidClient) put("ct", 11).put("cv", 20090008).put("v", 20090008)
+        } else JSONObject()
             .put("ct", 24)
             .put("cv", 4_747_474)
             .put("platform", "yqq.json")
@@ -210,26 +228,76 @@ class QQMusicApiClient(
             )
         val request = Request.Builder()
             .url("https://u.y.qq.com/cgi-bin/musicu.fcg")
-            .header("User-Agent", DesktopUserAgent)
+            .header("User-Agent", if (androidClient) "NightWave/${BuildConfig.VERSION_NAME} (Android)" else DesktopUserAgent)
             .header("Accept", "application/json, text/plain, */*")
             .header("Referer", "https://y.qq.com/")
             .apply { if (session.cookie.isNotBlank()) header("Cookie", session.cookie) }
             .post(payload.toString().toRequestBody(JsonMediaType))
             .build()
         // No automatic retry or redirect for an operation that can change the account.
-        val transport = if (write) httpClient.newBuilder().retryOnConnectionFailure(false)
+        val transport = if (write || personal) httpClient.newBuilder()
+            .apply { if (write) retryOnConnectionFailure(false) }
             .followRedirects(false).followSslRedirects(false).build() else httpClient
         transport.newCall(request).execute().use { response ->
             val body = requireNotNull(response.body).string()
+            if (likeWrite) android.util.Log.i("NightWaveQQ", "Like action=$method http=" + response.code +
+                " kind=" + param.optJSONArray("v_songInfo")?.optJSONObject(0)?.optInt("songType", -1))
             if (!response.isSuccessful) throw QQServiceError(http = response.code)
             if (body.isBlank()) throw IOException("QQ音乐返回了空响应")
             val root = JSONObject(body)
+            if (likeWrite) {
+                val part = root.optJSONObject("req_0")
+                val receipt = part?.optJSONObject("data")
+                fun JSONObject?.status(key: String) = this?.opt(key)?.toString()?.toIntOrNull()
+                android.util.Log.i("NightWaveQQ", "Like reply top=" + root.status("code") +
+                    " op=" + part.status("code") + " data=" + receipt.status("code") +
+                    " ret=" + receipt.status("retCode") + " sub=" + receipt.status("subcode") +
+                    " failed=" + receipt?.keys()?.asSequence()?.filter { it.startsWith("v_failed") }
+                        ?.sumOf { receipt.optJSONArray(it)?.length() ?: 0 })
+            }
             val top = root.optInt("code", 0)
             if (top != 0) throw QQServiceError(business = top)
             val req = root.optJSONObject("req_0") ?: throw IOException("QQ音乐返回缺少 req_0")
             val code = req.optInt("code", -1)
             if (code != 0) throw QQServiceError(business = code)
             return req.optJSONObject("data") ?: throw IOException("Missing QQ result")
+        }
+    }
+
+    // Fallback for verified sessions only. These two profile collections use a
+    // numeric account, not the public collection ID used by musicu.
+    internal fun profileAssets(albums: Boolean, offset: Int, size: Int): JSONObject {
+        val user = sessionProvider()
+        require(user.isLoggedIn && user.cookie.isNotBlank() && (user.uin.toLongOrNull() ?: 0) > 0)
+        require(offset in 0 until 20_000 && size in 1..50)
+        val url = "https://c.y.qq.com/fav/fcgi-bin/fcg_get_profile_order_asset.fcg".toHttpUrl().newBuilder()
+            .addQueryParameter("format", "json").addQueryParameter("platform", "yqq.json")
+            .addQueryParameter("cid", "205360956").addQueryParameter("ct", "20")
+            .addQueryParameter("loginUin", user.uin).addQueryParameter("userid", user.uin)
+            .addQueryParameter("hostUin", "0").addQueryParameter("g_tk", "5381")
+            .addQueryParameter("reqtype", if (albums) "2" else "3")
+            .addQueryParameter("sin", offset.toString()).addQueryParameter("ein", (offset + size - 1).toString())
+            .build()
+        val request = Request.Builder().url(url).header("Cookie", user.cookie)
+            .header("Origin", "https://y.qq.com").header("Referer", "https://y.qq.com/")
+            .header("User-Agent", DesktopUserAgent).build()
+        val client = httpClient.newBuilder().followRedirects(false).followSslRedirects(false).build()
+        return client.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) throw QQServiceError(http = response.code)
+            val root = JSONObject(stripJsonp(response.body?.string().orEmpty()))
+            val code = root.optInt("code", -1)
+            if (code != 0) throw QQServiceError(business = code)
+            val data = root.getJSONObject("data")
+            val items = data.optJSONArray(if (albums) "albumlist" else "cdlist") ?: data.optJSONArray("v_list")
+            val total = (if (albums) "totalalbum" else "totaldiss")
+            if (!data.has("total") && !data.has("Total")) {
+                when {
+                    data.has(total) -> data.put("total", data.get(total))
+                    data.has("number") -> data.put("total", data.get("number"))
+                    items != null && items.length() >= size -> data.put("hasMore", true)
+                }
+            }
+            data
         }
     }
 
