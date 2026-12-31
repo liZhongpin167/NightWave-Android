@@ -49,7 +49,8 @@ internal val LocalArt=staticCompositionLocalOf<Links?>{null}
     }
 }
 
-@Composable internal fun BrowseHost(c:OrbitController,catalog:ProviderCatalog,active:Boolean,back:()->Unit,content:@Composable ()->Unit) {
+@Composable internal fun BrowseHost(c:OrbitController,catalog:ProviderCatalog,active:Boolean,playerOpen:Boolean,
+                                    back:()->Unit,content:@Composable ()->Unit) {
     val entries=c.trail.entries
     val current=entries.lastOrNull()
     val parent=entries.getOrNull(entries.size-2)
@@ -83,11 +84,14 @@ internal val LocalArt=staticCompositionLocalOf<Links?>{null}
             } else Modifier.fillMaxSize()
             // The shared overlay sits above both clips. During a gesture each cover stays on its page.
             val links = if (sliding) null else Links(this@SharedTransitionLayout,this)
-            CompositionLocalProvider(LocalArt provides links) {
+            // 'active' only enables page-pop gestures; an open filter deliberately disables them.
+            val interactive = !sliding && page === current
+            CompositionLocalProvider(LocalArt provides links,
+                LocalSearchHostActive provides (LocalSearchHostActive.current && interactive && !playerOpen)) {
                 saved.SaveableStateProvider(page?.saveKey ?: "hub") {
                     // AnimatedContent forces a full-size child. Do not propagate its
                     // minimum height to progress bars, messages or other leaf widgets.
-                    Box(frame.pageInput(!sliding && page === current),propagateMinConstraints=false) {
+                    Box(frame.pageInput(interactive),propagateMinConstraints=false) {
                         when {
                             page==null -> content()
                             page.fromSong -> ArtistFromSong(c,page)
@@ -184,7 +188,8 @@ private fun share(c:OrbitController,item:Row) {
                 NightButton({c.start(row,listOf(row))}){Text(word(R.string.s_play_track))}
             }
         }
-        page!=null -> DetailPane(c,page,row,linked=true,art=art,visitKey=visit.saveKey)
+        page!=null -> DetailPane(c,page,row,linked=true,art=art,visitKey=visit.saveKey,
+            filter=visit.playlistFilter)
         else -> LinkedPlaceholder(art) {
             CollectionHeading(c,row,true,null,art)
             LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -254,7 +259,7 @@ private fun share(c:OrbitController,item:Row) {
                 release?.artists?.forEach { artist-> WaveTextButton({c.push(artist)}){Text(artist.title+"  ›")} }
             }
             release?.let{ data->
-                Text(listOfNotNull(data.date.takeIf{it.isNotBlank()}, displayLabel("${data.total} 首"),
+                Text(listOfNotNull(data.date.takeIf{it.isNotBlank()}, quantityLabel(R.plurals.song_count, data.total),
                     data.duration?.let{ displayLabel("${it/60000} 分 ${it/1000%60} 秒") }).joinToString("  ·  "),fontSize=14.sp)
             }
             if(error.isNotBlank()) Problem(error){retry++}

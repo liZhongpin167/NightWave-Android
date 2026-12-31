@@ -1,0 +1,12 @@
+<resources>
+    <string name="kg_check_like">Checking Liked Songs…</string>
+    <string name="kg_like_pending">Updating Liked Songs…</string>
+    <string name="kg_remove_action">Remove from Liked Songs</string>
+    <string name="kg_remove_title">Remove from KuGou Liked Songs?</string>
+    <string name="kg_remove_sync">NightWave will also try to undo likes it synced to other services. Songs you already liked there will stay in your library.</string>
+    <string name="kg_remove_only">Sync is off. This only removes the song from Liked Songs on KuGou.</string>
+    <string name="kg_remove_confirm">Remove</string>
+    <string name="kg_remove_done">Removed from KuGou Liked Songs</string>
+    <string name="kg_remove_unknown">Could not confirm removal. Check Liked Songs on KuGou.</string>
+    <string name="kg_remove_failed">Could not remove this song from Liked Songs on KuGou.</string>
+</resources>

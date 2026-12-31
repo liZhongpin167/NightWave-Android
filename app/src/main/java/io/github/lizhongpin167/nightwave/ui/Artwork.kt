@@ -29,6 +29,9 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.BlurEffect
+import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
@@ -73,7 +76,7 @@ internal fun rememberCurrentArtwork(cover: String, tablet: Boolean): State<Bitma
         val am = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
         am.isLowRamDevice || am.memoryClass <= 192
     }
-    return rememberMaster(cover, context, masterEdge(display, tablet, lowMemory))
+    return rememberMaster(cover, context, masterEdge(display, tablet, lowMemory), player = true)
 }
 
 private fun Bitmap.bounded(edge: Int): Bitmap {
@@ -125,11 +128,15 @@ internal fun transitionFrame(
 
 @Composable
 internal fun rememberMaster(
-    cover: String, context: Context, edge: Int, failed: MutableState<Boolean>? = null
-): State<Bitmap?> = key(cover, context, edge) {
+    cover: String, context: Context, edge: Int, failed: MutableState<Boolean>? = null, player: Boolean = false
+): State<Bitmap?> = key(cover, context, edge, player) {
     val decoded = produceState<Bitmap?>(null) {
         if (cover.isBlank()) return@produceState
-        val upgrade = if (edge <= 96) null else artworkUpgrade(cover)
+        val upgrade = when {
+            player -> playerArtworkUpgrade(cover, edge)
+            edge <= 96 -> null
+            else -> artworkUpgrade(cover)
+        }
         for (url in upgrade?.alternatives.orEmpty() + cover) {
             val request = ImageRequest.Builder(context).data(url).size(edge)
                 .scale(coil.size.Scale.FIT).precision(Precision.INEXACT).allowHardware(false)
@@ -153,7 +160,7 @@ internal fun rememberPlayerArt(cover: String?): Painter {
     val image = if (shared?.first == cover) shared.second.value
         else rememberMaster(cover, LocalContext.current, 1080).value
     return remember(image) {
-        if (image == null) ColorPainter(Color.Transparent) else BitmapPainter(image.asImageBitmap())
+        if (image == null) ColorPainter(Color.Transparent) else BitmapPainter(image.asImageBitmap(), filterQuality = FilterQuality.High)
     }
 }
 
@@ -204,9 +211,11 @@ internal fun blurRadius(blur: Float) = if (blur < 1) 0 else (blur / 3).toInt().c
 // Limit concurrent scratch buffers on large tablets. Cancellation releases the slot on track changes.
 private val blurSlot = Mutex()
 
-@Composable internal fun rememberBackdrop(seed: State<Bitmap?>, radius: Int, edge: Int): State<Bitmap?> = key(seed.value) {
+@Composable internal fun rememberBackdrop(
+    seed: State<Bitmap?>, radius: Int, edge: Int, physicalRadius: Boolean = false
+): State<Bitmap?> = key(seed.value) {
     val image = seed.value
-    produceState<Bitmap?>(null, radius, edge) {
+    produceState<Bitmap?>(null, radius, edge, physicalRadius) {
         if (image == null) return@produceState
         value = withContext(Dispatchers.Default) {
             if (radius == 0) return@withContext image.bounded(edge)
@@ -218,7 +227,8 @@ private val blurSlot = Mutex()
                 job.ensureActive()
                 val pixels = IntArray(w * h)
                 bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
-                blurPixels(pixels, w, h, effectiveRadius(radius, maxOf(w, h))) { job.ensureActive() }
+                val amount = if (physicalRadius) radius else effectiveRadius(radius, maxOf(w, h))
+                blurPixels(pixels, w, h, amount) { job.ensureActive() }
                 job.ensureActive()
                 Bitmap.createBitmap(pixels, w, h, Bitmap.Config.ARGB_8888)
             }
@@ -243,9 +253,23 @@ internal fun libraryShade() = Brush.verticalGradient(listOf(Color(0x80060a16), C
     val tablet = LocalTablet.current
     val shared = LocalArtworkPreview.current
     val source = prepared ?: shared?.takeIf { it.first == cover }?.second ?: rememberCurrentArtwork(cover, tablet)
-    val radius = blurRadius(blur)
-    val artwork = if (library) source.value else
-        rememberBackdrop(source, radius, backdropEdge(tablet, radius, false)).value
+    // Render the player at the master resolution. The glass lens uses the same
+    // source, never a thumbnail, the navigation wash or the library blur.
+    val px = playerBlurPixels(blur)
+    val hardware = android.os.Build.VERSION.SDK_INT >= 31 &&
+        androidx.compose.ui.platform.LocalView.current.isHardwareAccelerated
+    val effect = remember(px, hardware, library) {
+        if (!library && hardware && px > 0f) BlurEffect(px, px, TileMode.Clamp) else null
+    }
+    val artwork = if (library || hardware || px == 0f) source.value else {
+        // Older devices retain the cancellable software path, without the old
+        // second size cut. The bounded master already accounts for low RAM.
+        val image = source.value
+        val edge = maxOf(image?.width ?: 1, image?.height ?: 1)
+        val config = LocalConfiguration.current
+        val screen = maxOf(config.screenWidthDp, config.screenHeightDp) * LocalDensity.current.density
+        rememberBackdrop(source, softwarePlayerRadius(px, edge, screen), edge, physicalRadius = true).value
+    }
     val glass = LocalFlowGlass.current
     val timing = LocalNightMotion.current
     val ready = artwork != null
@@ -257,6 +281,11 @@ internal fun libraryShade() = Brush.verticalGradient(listOf(Color(0x80060a16), C
     // Pause cancels the clock, not the position or the destination. A fresh
     // infinite transition would reset to the left edge on every pause/resume.
     val drift = remember { Animatable(0f) }
+    val plate = LocalPlayerLens.current
+    if (!library && plate != null) SideEffect {
+        plate.image = artwork
+        plate.drift = drift.asState()
+    }
     val active = motion && timing.decorative && ready && lifecycle.isAtLeast(Lifecycle.State.STARTED)
     if (active) LaunchedEffect(drift) {
         while (true) {
@@ -272,6 +301,7 @@ internal fun libraryShade() = Brush.verticalGradient(listOf(Color(0x80060a16), C
         }
     }
     val imageModifier = Modifier.fillMaxSize().graphicsLayer {
+        renderEffect = effect
         scaleX = 1.04f
         scaleY = 1.04f
         translationX = (drift.value - .5f) * size.width * .015f
@@ -286,7 +316,8 @@ internal fun libraryShade() = Brush.verticalGradient(listOf(Color(0x80060a16), C
         } else if (artwork != null) {
             val layer = if (glass && showSky) Modifier.graphicsLayer { alpha=opacity.value } else Modifier
             Box(Modifier.matchParentSize().then(layer)) {
-                Image(remember(artwork) { artwork.asImageBitmap() }, null, imageModifier, contentScale = ContentScale.Crop)
+                Image(remember(artwork) { artwork.asImageBitmap() }, null, imageModifier, contentScale = ContentScale.Crop,
+                    filterQuality = if (library) FilterQuality.Low else FilterQuality.High)
                 Spacer(Modifier.matchParentSize().background(coverShade(brightness)))
                 if (library) Spacer(Modifier.matchParentSize().background(libraryShade()))
             }

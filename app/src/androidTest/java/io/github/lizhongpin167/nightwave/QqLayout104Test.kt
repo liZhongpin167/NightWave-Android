@@ -155,7 +155,7 @@ class QqLayout104Test {
         }
         compose.onNodeWithText("Luna").assertIsDisplayed()
         val en = lang == Language.EN
-        val personal = if (en) "My playlists" else "个人歌单"
+        val personal = if (en) "My Playlists" else "个人歌单"
         val liked = if (en) "Liked Songs" else "我喜欢"
         val heading = compose.onNodeWithText(personal).assertHasClickAction().assertIsDisplayed()
             .fetchSemanticsNode().boundsInRoot
@@ -691,13 +691,44 @@ class QqLayout104Test {
         picture("album-retry")
     }
     @Test fun effectsScope() {
-        show(Language.ZH) { Column { EffectsEntry() } }
-        compose.onNodeWithText("播放衔接与音效").performClick()
-        val apple = BuildConfig.MUSIC_TOKEN_ENDPOINT.isNotBlank()
-        compose.onNodeWithText(if (apple) "Spotify 和 Apple Music" else "不影响 Spotify",
-            substring = true).assertIsDisplayed()
-        if (!apple) compose.onNodeWithText("Apple Music", substring = true).assertDoesNotExist()
-        compose.onNodeWithText("完成").performClick()
+        lateinit var dispatcher: androidx.activity.OnBackPressedDispatcher
+        show(Language.ZH) {
+            dispatcher = checkNotNull(androidx.activity.compose.LocalOnBackPressedDispatcherOwner.current)
+                .onBackPressedDispatcher
+            var route by remember { mutableStateOf("") }
+            val open: (String) -> Unit = { route = it }
+            val back: () -> Unit = { route = managementParent(route) }
+            Column {
+                Row { BrowserHeading(route.ifEmpty { "管理" }, route.isNotEmpty(), back = back) }
+                Box(Modifier.weight(1f)) {
+                    ArtworkPage(route, managementParent(route), true, back) { page ->
+                        if (page.isEmpty()) Column(Modifier.verticalScroll(rememberScrollState())) {
+                            Panel { CommonPreferences(true, {}, open) }
+                        } else ManagementPage(page, Appearance(motion = false), open, back) {}
+                    }
+                }
+            }
+        }
+        compose.onNodeWithText(SOUND_ROUTE).performScrollTo().performClick()
+        compose.onNodeWithText("这些设置适用于", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("预加载下一首").assertIsDisplayed()
+        compose.onNodeWithText("完成").assertDoesNotExist()
+        compose.onNodeWithContentDescription("返回").performClick()
+        compose.onNodeWithText("预加载下一首").assertDoesNotExist()
+        compose.onNodeWithText(LIKE_SYNC_ROUTE).performScrollTo().performClick()
+        compose.onNodeWithText("完成").assertDoesNotExist()
+        verticalList().performScrollToNode(hasText(MIGRATION_ROUTE))
+        compose.onNodeWithText(MIGRATION_ROUTE).performScrollTo().assertHasClickAction()
+        compose.runOnUiThread { dispatcher.onBackPressed() }
+        compose.onNodeWithText("管理").assertIsDisplayed()
+        compose.onNodeWithText(SOUND_ROUTE).performScrollTo().assertHasClickAction()
+    }
+    @Test fun appearanceKeepsControlsWithoutHelperCopy() {
+        show(Language.ZH) { AppearancePanel(Appearance(motion = false), null) {} }
+        compose.onNodeWithText("中文和英文字体可以分别设置。").assertDoesNotExist()
+        compose.onNodeWithText("重置字体").assertExists()
+        compose.onNodeWithText("背景亮度").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("歌词与按钮保持清晰").assertDoesNotExist()
     }
     @Test fun independentFonts() {
         // This fixture changes preferences; never run it on an existing user profile.
@@ -727,7 +758,7 @@ class QqLayout104Test {
         defaults(0)
         compose.onNodeWithText("系统衬线").assertIsDisplayed()
         compose.onNodeWithText("等宽字体").assertIsDisplayed()
-        compose.onNodeWithText("中文和英文字体可以分别设置。").assertIsDisplayed()
+        compose.onNodeWithText("中文和英文字体可以分别设置。").assertDoesNotExist()
         compose.onNodeWithText("不会上传", substring = true).assertDoesNotExist()
         compose.onNodeWithText("32 MB", substring = true).assertDoesNotExist()
         val preview = compose.onNodeWithText("夜航 · NightWave", substring = true)
@@ -1132,7 +1163,7 @@ class QqLayout104Test {
         val suffix = if (light) "light" else "flow"
         fun tab(label: String) = compose.onNode(hasContentDescription(label) or hasText(label))
         compose.onNodeWithText("Blue Hour").assertIsDisplayed()
-        compose.onNodeWithText(if (en) "My playlists" else "个人歌单").assertHasClickAction().assertIsDisplayed()
+        compose.onNodeWithText(if (en) "My Playlists" else "个人歌单").assertHasClickAction().assertIsDisplayed()
         picture("dock-" + suffix)
         verticalList().performScrollToNode(hasText("Midnight Drive"))
         compose.onNodeWithText("Midnight Drive").assertHasClickAction().assertIsDisplayed()

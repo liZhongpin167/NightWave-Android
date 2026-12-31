@@ -84,8 +84,6 @@ private object OpenLocalFont : ActivityResultContracts.OpenDocument() {
         val warning = if (message != 0) message else if (choices.unavailable) R.string.font_unavailable else 0
         if (warning != 0) Text(word(warning), color = MaterialTheme.colorScheme.error,
             fontFamily = FontFamily.SansSerif, fontSize = 13.sp, lineHeight = 18.sp)
-        Text(word(R.string.font_hint), fontSize = 12.sp, lineHeight = 18.sp,
-            color = MaterialTheme.colorScheme.onBackground.copy(alpha = .65f))
         WaveTextButton({
             if (fonts.chinese.localId.isEmpty() && fonts.english.localId.isEmpty()) save(null)
             else confirm = true

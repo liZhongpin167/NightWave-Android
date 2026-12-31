@@ -1,0 +1,36 @@
+<resources>
+    <string name="migration_title">迁移已有收藏</string>
+    <string name="migration_from">从哪里迁移？</string>
+    <string name="migration_to">加入哪边的「我喜欢」？</string>
+    <string name="migration_offline">未登录</string>
+    <string name="migration_likes">我喜欢</string>
+    <string name="migration_lists">选择 QQ 歌单</string>
+    <string name="migration_help">预览时会读取两遍歌单，用歌名和歌手在目标平台搜索，确认后才会逐首收藏</string>
+    <string name="migration_login">请先登录至少两个平台，再刷新账号。</string>
+    <string name="migration_preview">预览</string>
+    <string name="migration_refresh">刷新账号</string>
+    <string name="migration_ready">可迁移</string>
+    <string name="migration_waiting">待处理</string>
+    <string name="migration_duplicate">重复歌曲，已跳过</string>
+    <string name="migration_ambiguous">版本不明确，已跳过</string>
+    <string name="migration_failed">读取或匹配失败</string>
+    <string name="migration_changed">原曲或匹配版本已变化，已跳过</string>
+    <string name="migration_empty">没有可读取的歌曲。</string>
+    <string name="migration_total">共读取 %1$d 首</string>
+    <string name="migration_unavailable">另有 %1$d 首不可用，已跳过。</string>
+    <string name="migration_review">离开页面后会继续迁移，进度保存在本机。暂停不会撤回已添加的收藏。</string>
+    <string name="migration_start">迁移收藏（%1$d 首）</string>
+    <string name="migration_reset">重新选择</string>
+    <string name="migration_warning">最多将 %1$d 首歌加入 %2$s 的「我喜欢」，跳过已收藏或版本有变化的歌曲。离开此页后迁移会在后台继续。点「取消」只会停止后续收藏，不会撤销已提交的收藏。</string>
+    <string name="migration_partial">部分 QQ 歌单未能读取。可以选择已显示的歌单，或稍后重新读取。</string>
+    <string name="migration_reading">正在读取…</string>
+    <string name="migration_scanning">正在扫描歌单…</string>
+    <string name="migration_scanned">已扫描 %1$d 首</string>
+    <string name="migration_writing">正在核对并收藏</string>
+    <string name="migration_matching">正在匹配版本</string>
+    <string name="migration_stopped">已停止。已提交的收藏会保留，结果未确认的歌曲请到目标平台核对。</string>
+    <string name="migration_cancelled">已取消。</string>
+    <string name="migration_error">读取失败，请检查账号和网络后重新预览。</string>
+    <string name="migration_finished">处理结束，结果见下方。未确认的歌曲请到目标平台核对。</string>
+    <string name="migration_unconfirmed">有一首歌的收藏结果尚未确认。恢复时会先核对，不会重复提交。</string>
+</resources>

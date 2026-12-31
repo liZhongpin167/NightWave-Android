@@ -1,0 +1,7 @@
+<resources>
+    <string name="library_folder_denied">NightWave could not keep read access. Choose a different music folder.</string>
+    <string name="tag_folders">Folders for writing lyrics</string>
+    <string name="tag_folder_needed">Grant access</string>
+    <string name="tag_add_folder">Add folder</string>
+    <string name="tag_folder_denied">Select a local music folder and allow read and write access.</string>
+</resources>

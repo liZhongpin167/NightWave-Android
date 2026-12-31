@@ -26,7 +26,7 @@ import io.github.lizhongpin167.nightwave.data.Appearance
 
 @Composable private fun UpdateLane.title() = word(when (this) {
     UpdateLane.STABLE -> R.string.release_channel
-    UpdateLane.BETA -> R.string.up_beta
+    UpdateLane.BETA -> R.string.up_beta_channel
     UpdateLane.NIGHTLY -> R.string.up_nightly
 })
 
@@ -82,7 +82,7 @@ import io.github.lizhongpin167.nightwave.data.Appearance
                 }
                 Column(Modifier.verticalScroll(rememberScrollState())) {
                     if (page == "channel") {
-                        UpdateLane.entries.forEach { item ->
+                        selectableUpdateLanes.forEach { item ->
                             MenuChoice({ Text(item.title()) }, { client.choose(item); back() }, checked = client.lane == item)
                         }
                     } else {

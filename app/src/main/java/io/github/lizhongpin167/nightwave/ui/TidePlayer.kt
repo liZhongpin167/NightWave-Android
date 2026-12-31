@@ -91,11 +91,12 @@ internal fun TideBackdrop(source: String, bitmap: Bitmap?, modifier: Modifier, t
             }
         }
     }
-    under?.let { Image(remember(it) { it.asImageBitmap() }, null, modifier, contentScale = ContentScale.Crop) }
+    under?.let { Image(remember(it) { it.asImageBitmap() }, null, modifier, contentScale = ContentScale.Crop,
+        filterQuality = androidx.compose.ui.graphics.FilterQuality.High) }
     current?.let { image ->
         Image(remember(image) { image.asImageBitmap() }, null,
             modifier.graphicsLayer { alpha = if (under != null) opacity.value else 1f },
-            contentScale = ContentScale.Crop)
+            contentScale = ContentScale.Crop, filterQuality = androidx.compose.ui.graphics.FilterQuality.High)
     }
 }
 

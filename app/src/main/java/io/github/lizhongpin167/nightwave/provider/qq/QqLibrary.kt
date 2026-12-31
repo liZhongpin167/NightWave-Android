@@ -14,9 +14,11 @@ import com.lladlam.melox.core.provider.qqmusic.QQMusicQrLoginMethod
 import com.lladlam.melox.core.provider.qqmusic.QQMusicQrLoginState
 import io.github.lizhongpin167.nightwave.NightWaveApp
 import io.github.lizhongpin167.nightwave.data.Track
+import io.github.lizhongpin167.nightwave.sync.Platform
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.withLock
 
 internal enum class QqStep { RESTORING, SIGNED_OUT, PHONE, REQUESTING, WAITING, SCANNED, EXPIRED, DECLINED, FAILED, LIBRARY }
 internal data class QqScreen(
@@ -38,7 +40,7 @@ internal class QqLibrary(application: Application) : AndroidViewModel(applicatio
     private val account = app.qqMusic
     private val state = MutableStateFlow(QqScreen())
     val screen = state.asStateFlow()
-    private val playlists = QqPlaylistCache(application.cacheDir.resolve("qq-shelves"))
+    private val playlists = app.likeSync.api.qqCache
     private var started = false
     private var owner: String? = null
     private var login: Job? = null
@@ -61,6 +63,20 @@ internal class QqLibrary(application: Application) : AndroidViewModel(applicatio
     fun enter() {
         if (started) return
         started = true
+        viewModelScope.launch {
+            app.likeSync.api.qqChanged.collect { (id, key) ->
+                if (owner == id) {
+                    discardLikedQuery()
+                    state.value = state.value.copy(likes = null)
+                    state.value.opened?.takeIf { it.id.value == key }?.let {
+                        detail?.cancel()
+                        detail = null
+                        open(it.copy(trackCount = null))
+                    }
+                    syncLibrary(QqReadPlan.single(null))
+                }
+            }
+        }
         viewModelScope.launch {
             val restored = withContext(Dispatchers.IO) {
                 runCatching { account.restore() }.getOrNull()?.let { it to account.cachedIdentity(it) }
@@ -343,7 +359,18 @@ internal class QqLibrary(application: Application) : AndroidViewModel(applicatio
                     }
                     state.value.gateway === gateway && matched
                 }) else null
-                val result = submitQqChange({ QqEdits(gateway).action() }, verify)
+                val result = if (like == null) submitQqChange({ QqEdits(gateway).action() }) else {
+                    val snapshot = state.value.likes
+                    // Synchronization and migration write the same remote directory. A stale
+                    // confirmation must not apply to a new snapshot after waiting for them.
+                    app.likeSync.lanes.getValue(Platform.QQ).withLock {
+                        if (state.value.gateway !== gateway || owner != gateway.owner ||
+                            state.value.likes !== snapshot || state.value.shelf.lists.none {
+                                it.dirId == 201 && it.id == affected?.id
+                            }) QqWriteResult.INVALID
+                        else submitQqChange({ QqEdits(gateway).action() }, verify)
+                    }
+                }
                 ensureActive()
                 if (owner != gateway.owner || state.value.gateway !== gateway) return@launch
                 if (affected != null &&
@@ -490,6 +517,7 @@ internal class QqLibrary(application: Application) : AndroidViewModel(applicatio
         stop()
         state.value = QqScreen()
         account.clear()
+        app.likeSync.clear(io.github.lizhongpin167.nightwave.sync.Platform.QQ)
         viewModelScope.launch {
             try {
                 withContext(Dispatchers.IO) {

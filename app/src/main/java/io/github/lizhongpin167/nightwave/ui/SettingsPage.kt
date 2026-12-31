@@ -41,13 +41,14 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.CancellationException
 
-@Composable internal fun PreferenceGroup(title:String,content:@Composable ColumnScope.()->Unit) {
-    Text(displayLabel(title),Modifier.padding(start=14.dp,top=20.dp,bottom=8.dp),fontSize=14.sp,color=MaterialTheme.colorScheme.onBackground.copy(alpha=.6f),fontWeight=FontWeight.Medium)
+@Composable internal fun PreferenceGroup(title:String?,content:@Composable ColumnScope.()->Unit) {
+    if (title != null) Text(displayLabel(title),Modifier.padding(start=14.dp,top=20.dp,bottom=8.dp),fontSize=14.sp,color=MaterialTheme.colorScheme.onBackground.copy(alpha=.6f),fontWeight=FontWeight.Medium)
     GlassGroup(22.dp, MaterialTheme.colorScheme.surface, PaddingValues(horizontal=16.dp,vertical=10.dp), content)
 }
 @Composable internal fun PreferenceSlider(
     value: Float, onValueChange: (Float) -> Unit, onValueChangeFinished: () -> Unit,
-    valueRange: ClosedFloatingPointRange<Float> = 0f..1f, steps: Int = 0
+    valueRange: ClosedFloatingPointRange<Float> = 0f..1f, steps: Int = 0,
+    modifier: Modifier = Modifier
 ) {
     val colors = MaterialTheme.colorScheme
     val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
@@ -62,7 +63,7 @@ import kotlinx.coroutines.CancellationException
             touch.play(TouchCue.Scrub)
         }
         onValueChange(next)
-    }, valueRange = valueRange, steps = steps,
+    }, modifier = modifier, valueRange = valueRange, steps = steps,
         onValueChangeFinished = onValueChangeFinished,
         interactionSource = source,
         thumb = {
@@ -107,7 +108,7 @@ import kotlinx.coroutines.CancellationException
     PreferenceSlider(value, { value = it }, { save(value) }, if (pixels) 0f..24f else 0f..1f, if (pixels) 23 else 0)
 }
 
-@Composable private fun Option(name:String,checked:Boolean,feedbackSwitch:Boolean=false,change:(Boolean)->Unit) {
+@Composable internal fun Option(name:String,checked:Boolean,feedbackSwitch:Boolean=false,change:(Boolean)->Unit) {
     // Re-enabling feedback should tick even though LocalTouch still holds the old state.
     val touch = if (feedbackSwitch && !checked) rememberTouchFeedback(true) else LocalTouch.current
     val miuix = LocalMiuix.current
@@ -324,25 +325,20 @@ import kotlinx.coroutines.CancellationException
             BackgroundSlider("背景模糊", appearance.blur, pixels=true) { save(appearance.copy(blur=it)) }
             Spacer(Modifier.height(12.dp))
             BackgroundSlider("背景亮度", appearance.brightness) { save(appearance.copy(brightness=it)) }
-            Text(word(R.string.clear_lyrics),fontSize=12.sp,color=MaterialTheme.colorScheme.onBackground.copy(alpha=.55f))
         }
         Spacer(Modifier.height(LocalLibraryBottomPadding.current))
     }
 }
 
-@Composable internal fun PlaybackEffects(appearance: Appearance, save: (Appearance) -> Unit) {
-    PreferenceGroup("播放衔接与音效") {
+@Composable internal fun PlaybackEffects(appearance: Appearance, showTitle: Boolean = true, save: (Appearance) -> Unit) {
+    PreferenceGroup(if (showTitle) "播放衔接与音效" else null) {
         Option("预加载下一首", appearance.preload) { save(appearance.copy(preload = it)) }
-        Option("交叉淡化", appearance.fadeSeconds > 0) { save(appearance.copy(fadeSeconds = if (it) 3 else 0)) }
+        Option("交叉淡化", appearance.fadeSeconds > 0) { save(appearance.enableFade(it)) }
         if (appearance.fadeSeconds > 0) {
             Band("淡化时长", appearance.fadeSeconds, 1..8, "秒") { save(appearance.copy(fadeSeconds = it)) }
         }
         Option("音量均衡", appearance.level) { save(appearance.copy(level = it)) }
-        Text(word(R.string.equalizer), Modifier.padding(vertical = 8.dp))
-        Band("低频", appearance.bass) { save(appearance.copy(bass = it)) }
-        Band("中频", appearance.middle) { save(appearance.copy(middle = it)) }
-        Band("高频", appearance.treble) { save(appearance.copy(treble = it)) }
-        WaveTextButton({ save(appearance.copy(bass = 0, middle = 0, treble = 0)) }) { Text(word(R.string.reset_eq)) }
+        TenBandEqualizer(appearance, save)
     }
 }
 
@@ -409,16 +405,17 @@ import kotlinx.coroutines.CancellationException
 
 @Composable internal fun SettingsPage(appearance: Appearance, model: PlayerModel, section: String, cover: Color?) {
     if (section == "外观与动效") {
-        AppearancePanel(appearance, cover) { model.saveAppearance(it) }
+        AppearancePanel(appearance, cover) { model.saveAppearance(appearance, it) }
         return
     }
-    var offset by remember(appearance.lyricOffset){mutableFloatStateOf(appearance.lyricOffset.toFloat())}
+    if (section == "歌词显示") {
+        LyricSettingsPage(appearance, model) { model.saveAppearance(appearance, it) }
+        return
+    }
+    val downloads = section == CACHE_DOWNLOAD_ROUTE || section == "播放与下载"
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal=20.dp,vertical=12.dp)) {
         if(section=="音质" || section=="音乐插件") CloudSettings(model.app.cloud)
-        if(section=="播放与下载" || section=="播放缓存") {
-            if (section == "播放与下载") PlaybackEffects(appearance) { value ->
-                model.action { model.app.preferences.saveEffects(appearance, value) }
-            }
+        if(downloads || section=="播放缓存") {
             PreferenceGroup("播放缓存") {
                 var cacheMenu by remember { mutableStateOf(false) }
                 val cacheOff = word(R.string.cache_off)
@@ -434,7 +431,7 @@ import kotlinx.coroutines.CancellationException
                         WaveMenu(expanded = cacheMenu, onDismissRequest = { cacheMenu = false }) {
                             playbackCacheSizes.forEach { size ->
                                 MenuChoice(text = { Text(cacheSizeLabel(size)) }, onClick = {
-                                    model.saveAppearance(appearance.copy(audioCacheMb = size))
+                                    model.saveAppearance(appearance, appearance.copy(audioCacheMb = size))
                                     cacheMenu = false
                                 }, checked = size == appearance.audioCacheMb)
                             }
@@ -443,20 +440,53 @@ import kotlinx.coroutines.CancellationException
                 }
                 if (appearance.audioCacheMb > 0) PlaybackCacheUsage(model)
             }
-            if (section == "播放与下载") PreferenceGroup(word(R.string.download_preferences)) {
+            if (downloads) PreferenceGroup(word(R.string.download_preferences)) {
                 SidecarSwitch()
-                Option("仅 Wi-Fi 下载", appearance.wifiOnly) { model.saveAppearance(appearance.copy(wifiOnly = it)) }
+                Option("仅 Wi-Fi 下载", appearance.wifiOnly) { model.saveAppearance(appearance, appearance.copy(wifiOnly = it)) }
             }
         }
-        if(section=="歌词显示") PreferenceGroup("歌词") {
-            Option("歌词发光", appearance.lyricGlow) { model.saveAppearance(appearance.copy(lyricGlow = it)) }
+        Spacer(Modifier.height(24.dp + LocalLibraryBottomPadding.current))
+    }
+}
+
+@Composable internal fun LyricSettingsPage(appearance: Appearance, model: PlayerModel? = null, save: (Appearance) -> Unit) {
+    var offset by remember(appearance.lyricOffset) { mutableFloatStateOf(appearance.lyricOffset.toFloat()) }
+    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal=20.dp,vertical=12.dp)) {
+        PreferenceGroup("歌词") {
+            val layers = rememberLyricDisplay()
+            Option(word(R.string.lyric_show_translation), layers.translation, change = layers::showTranslation)
+            Option(word(R.string.lyric_dense), layers.dense, change = layers::denseLyrics)
+            if (layers.dense) {
+                val window = androidx.compose.ui.platform.LocalConfiguration.current
+                val compact = !LocalTablet.current && window.screenWidthDp > window.screenHeightDp
+                val initial = DenseMetrics(compact, LocalTablet.current, layers.denseSize).size
+                var size by remember(initial) { mutableIntStateOf(initial) }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(word(R.string.lyric_dense_size), Modifier.weight(1f))
+                    Text("$size sp")
+                }
+                PreferenceSlider(size.toFloat(), { size = it.roundToInt() }, { layers.setDenseFont(size) },
+                    valueRange = denseSizeRange.first.toFloat()..denseSizeRange.last.toFloat(),
+                    steps = denseSizeRange.last - denseSizeRange.first - 1)
+            }
+            Option(word(R.string.lyric_romanization), layers.romanization ?: false, change = layers::showRomanization)
+            Option("歌词发光", appearance.lyricGlow) { save(appearance.copy(lyricGlow = it)) }
             Option(word(R.string.lyric_neighbor_blur), appearance.lyricNeighborBlur) {
-                model.saveAppearance(appearance.copy(lyricNeighborBlur = it))
+                save(appearance.copy(lyricNeighborBlur = it))
             }
-            Option("歌词进度条", appearance.lyricProgress) { model.saveAppearance(appearance.copy(lyricProgress = it)) }
+            Option("歌词进度条", appearance.lyricProgress) { save(appearance.copy(lyricProgress = it)) }
             Text(displayLabel("歌词偏移  ${offset.toInt()/1000f} 秒"))
-            PreferenceSlider(value=offset,onValueChange={offset=(it/100).toInt()*100f},onValueChangeFinished={model.saveAppearance(appearance.copy(lyricOffset=offset.toInt()))},valueRange=-5000f..5000f,steps=99)
+            PreferenceSlider(value=offset,onValueChange={offset=(it/100).toInt()*100f},onValueChangeFinished={save(appearance.copy(lyricOffset=offset.toInt()))},valueRange=-5000f..5000f,steps=99)
+            Rule()
+            Option(word(R.string.lyric_fallback), layers.crossPlatform, change = layers::searchPlatforms)
+            Text(word(R.string.lyric_fallback_hint), fontSize = 13.sp, lineHeight = 19.sp)
+            if (layers.crossPlatform) {
+                Option(word(R.string.lyric_private), layers.includePrivate, change = layers::searchPrivate)
+                Text(word(R.string.lyric_private_hint), fontSize = 13.sp, lineHeight = 19.sp)
+            }
         }
+        if (model != null) ImportedLyricSettings(model)
+        AiLyricsPreferences()
         Spacer(Modifier.height(24.dp + LocalLibraryBottomPadding.current))
     }
 }

@@ -137,7 +137,7 @@ import kotlinx.coroutines.*
     }
     if(dialog.isNotEmpty()) VoyageDialog(onDismissRequest={dialog=""},title={Text(displayLabel(dialog))},text={
         OutlinedTextField(url,{url=it},singleLine=true,placeholder={Text("https://…")})
-    },confirmButton={WaveTextButton({load(url.trim(),dialog=="订阅地址");dialog=""}){Text(word(R.string.s_read))}})
+    },confirmButton={WaveTextButton({load(url.trim(),dialog=="订阅地址");dialog=""}){Text(word(if (dialog == "订阅地址") R.string.subscription_load else R.string.plugin_load))}})
     if(entries.isNotEmpty()) VoyageDialog(onDismissRequest={entries=emptyList()},title={Text(displayLabel("选择订阅中的插件"))},text={
         LazyColumn { items(entries) { link -> WaveTextButton({entries=emptyList();load(link)}) { Text(link.substringAfterLast('/').take(80)) } } }
     },confirmButton={WaveTextButton({entries=emptyList()}){Text(word(R.string.close_action))}})

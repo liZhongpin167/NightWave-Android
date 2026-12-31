@@ -1,0 +1,10 @@
+<resources>
+    <string name="lyric_backup_title">原音频备份</string>
+    <string name="lyric_backup_detail">把写入标签前的音频另存为本机新文件。不会覆盖曲库中的歌曲，也不会删除备份。</string>
+    <string name="lyric_backup_pending">写入中断</string>
+    <string name="lyric_backup_last">最近一次写入前</string>
+    <string name="lyric_backup_export">另存为</string>
+    <string name="lyric_backup_busy">正在处理备份…</string>
+    <string name="lyric_backup_error">备份或副本校验失败，请核对备份并选择本机新文件重试。</string>
+    <string name="lyric_backup_saved">已另存并校验副本。</string>
+</resources>

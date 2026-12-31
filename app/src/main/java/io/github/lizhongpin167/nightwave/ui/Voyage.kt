@@ -235,7 +235,7 @@ internal fun homeListSide(space: Dp, fontScale: Float): Dp {
                     }
                     Entry(Icons.Outlined.History,"最近播放",counts[1].toString()){open("最近播放")};Rule()
                     Entry(Icons.Outlined.Folder,"文件夹"){open("文件夹")};Rule()
-                    Entry(WaveIcons.Download,"已下载",counts[4].toString()){open("下载管理")}
+                    Entry(WaveIcons.Download,word(R.string.downloads_entry),counts[4].toString()){open("下载管理")}
                 }}) } }
             }
             else -> {
@@ -248,7 +248,7 @@ internal fun homeListSide(space: Dp, fontScale: Float): Dp {
                         }
                         Icon(Icons.Outlined.Edit,null,Modifier.size(17.dp),tint=Accent)
                     }
-                    Rule();Entry(Icons.Outlined.Headphones,"音源管理",sources.find{it.id==scope}?.let{sourceTitle(sources,it)}?.takeLast(14)?:word(R.string.all_sources)){open("管理来源")}
+                    Rule();Entry(Icons.Outlined.Headphones,word(R.string.local_sources_entry),sources.find{it.id==scope}?.let{sourceTitle(sources,it)}?.takeLast(14)?:word(R.string.all_sources)){open("管理来源")}
                     Rule();Entry(WaveIcons.Storage,"切换音乐平台",word(R.string.my_music),LocalModePicker.current)
                 }}
                 item {Text(word(R.string.storage),fontSize=13.sp,color=LocalContentColor.current.copy(alpha=.7f))}
@@ -264,9 +264,9 @@ internal fun homeListSide(space: Dp, fontScale: Float): Dp {
                 }
                 item {Text(word(R.string.language_settings),fontSize=13.sp,color=LocalContentColor.current.copy(alpha=.7f))}
                 item {Panel {
-                    CommonPreferences(greet, welcome, { open("外观与动效") }, hasPlaybackPage = true);Rule()
+                    CommonPreferences(greet, welcome, open);Rule()
                     HomeEditor(false);Rule()
-                    Entry(Icons.Outlined.GraphicEq,"播放与下载"){open("播放与下载")};Rule()
+                    Entry(WaveIcons.Download, CACHE_DOWNLOAD_ROUTE) { open(CACHE_DOWNLOAD_ROUTE) };Rule()
                     Entry(WaveIcons.Lyrics,"歌词显示"){open("歌词显示")};Rule()
                     Entry(Icons.Outlined.Headphones,"音质"){open("音质")};Rule()
                     Entry(Icons.Outlined.Bedtime,"睡眠定时",action=sleep);Rule()
@@ -370,20 +370,17 @@ internal fun homeHighlightWidth(space: Dp, count: Int, fontScale: Float): Dp {
     }
 }
 
-@Composable internal fun CommonPreferences(greet:Boolean, welcome:(Boolean)->Unit,
-    openAppearance:()->Unit, hasPlaybackPage: Boolean = false) {
+@Composable internal fun CommonPreferences(greet:Boolean, welcome:(Boolean)->Unit, open:(String)->Unit) {
     TodayListeningEntry()
     Rule()
     Row(verticalAlignment=Alignment.CenterVertically) {
         Icon(Icons.Outlined.WavingHand,null,tint=Accent)
         Text(word(R.string.greeting),Modifier.weight(1f).padding(12.dp)); WaveSwitch(greet,welcome)
     };Rule()
-    Entry(Icons.Outlined.DarkMode,"外观与动效"){openAppearance()}
+    Entry(Icons.Outlined.DarkMode,"外观与动效"){open("外观与动效")}
     Rule()
-    // Local playback already has the full Playback & Downloads screen.
-    if (!hasPlaybackPage) {
-        EffectsEntry(); Rule()
-    }
+    EffectsEntry { open(SOUND_ROUTE) }; Rule()
+    LikeSyncEntry { open(LIKE_SYNC_ROUTE) }; Rule()
     LanguagePreference()
 }
 

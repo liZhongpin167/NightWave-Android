@@ -29,7 +29,12 @@ internal fun searchHeading(catalog:Boolean) =
 
 @Composable internal fun SearchPane(c:OrbitController,service:ProviderSearch) {
     var type by rememberSaveable{mutableStateOf(SearchGroup.ALL)}
-    val term=c.search.trim()
+    // Back clears the controller immediately. Keep the last query painted until
+    // its page leaves, instead of replacing matches with history during the exit.
+    var lastInput by remember(c) { mutableStateOf(c.search) }
+    val input = if (c.searching) c.search else lastInput
+    if (c.searching) SideEffect { lastInput = input }
+    val term=input.trim()
     val keyboard=LocalSoftwareKeyboardController.current
     fun rememberQuery(){
         if(term.isNotEmpty() && sharedMusic(term)==null)c.saveTerms(rememberTerm(c.history,term))
@@ -41,11 +46,12 @@ internal fun searchHeading(catalog:Boolean) =
         }
     }
     Column(Modifier.fillMaxSize().padding(horizontal=18.dp)) {
-        OutlinedTextField(c.search,{c.search=it.take(120)},Modifier.fillMaxWidth(),
+        OutlinedTextField(input,{if(c.searching)c.search=it.take(120).dropLastWhile { ch -> ch.isHighSurrogate() }},
+            Modifier.fillMaxWidth().nightSearchField(c.searching),
             placeholder={Text(if(c.catalog)displayLabel("搜索音乐或粘贴 Spotify 链接") else displayLabel("筛选收藏歌曲"),fontSize=14.sp)},singleLine=true,
             shape=RoundedCornerShape(22.dp),keyboardOptions=KeyboardOptions(imeAction=ImeAction.Search),
             keyboardActions=KeyboardActions(onSearch={if(c.catalog)rememberQuery() else keyboard?.hide()}),
-            trailingIcon={if(c.search.isNotEmpty()) WaveFieldAction({c.search=""}){Icon(Icons.Outlined.Close,displayLabel("清空"))}})
+            trailingIcon={if(input.isNotEmpty()) WaveFieldAction({c.search=""}){Icon(Icons.Outlined.Close,displayLabel("清空"))}})
         if(c.catalog) SearchFilters(type){type=it}
         when{
             !c.catalog->LazyColumn{items(local){row->Track(c,row){c.start(row,local)}}}
@@ -64,7 +70,7 @@ internal fun searchHeading(catalog:Boolean) =
                 Entry(Icons.AutoMirrored.Outlined.OpenInNew,"打开分享的"+row.title){c.push(row)}
             }
             else->key(term,type){
-                CatalogResults(service,term,type,::rememberQuery,openItem={row,key,songs->
+                CatalogResults(service,term,type,::rememberQuery,active=c.searching,openItem={row,key,songs->
                     when(row.uri?.split(':')?.getOrNull(1)){
                         "track"->c.start(row,if(row in songs)songs else listOf(row)+songs)
                         "playlist"->c.playlist(row, key.takeIf { !row.image.isNullOrBlank() })
@@ -89,7 +95,7 @@ internal fun searchHeading(catalog:Boolean) =
     }
 }
 
-@Composable internal fun CatalogResults(service:ProviderSearch,term:String,type:SearchGroup,commit:()->Unit,
+@Composable internal fun CatalogResults(service:ProviderSearch,term:String,type:SearchGroup,commit:()->Unit,active:Boolean,
     openItem:(Row,String,List<Row>)->Unit, track:@Composable (Row,()->Unit)->Unit) {
     var offset by rememberSaveable{mutableIntStateOf(0)}
     var loaded by remember{mutableIntStateOf(-10)}
@@ -97,7 +103,8 @@ internal fun searchHeading(catalog:Boolean) =
     var data by remember{mutableStateOf(Hits(null,emptyMap(),false))}
     var pending by remember{mutableStateOf(true)}
     var error by remember{mutableStateOf("")}
-    LaunchedEffect(term,type,offset,retry) {
+    LaunchedEffect(term,type,offset,retry,active) {
+        if (!active) return@LaunchedEffect
         pending=true;error=""
         try{
             if(loaded<0)delay(350)
@@ -109,7 +116,7 @@ internal fun searchHeading(catalog:Boolean) =
                 if(!page.more)break
             }
         }catch(e:Exception){if(e is CancellationException)throw e;error=reason(e)}
-        finally{pending=false}
+        finally{if(isActive)pending=false}
     }
     val songs=data.groups[SearchGroup.SONG].orEmpty()
     fun open(row:Row,key:String){

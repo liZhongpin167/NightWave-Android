@@ -1,0 +1,11 @@
+<resources>
+    <string name="kg_artist">View artist</string>
+    <string name="kg_album">View album</string>
+    <string name="kg_similar">Similar songs</string>
+    <string name="kg_recent">Recently played</string>
+    <string name="kg_radio">Personal radio</string>
+    <string name="kg_directory">All charts</string>
+    <string name="kg_daily_charts">Daily charts</string>
+    <string name="kg_weekdays">Weekdays</string>
+    <string name="lyric_show_translation">Show translations when available</string>
+</resources>

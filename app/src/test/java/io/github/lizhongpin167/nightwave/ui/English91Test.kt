@@ -10,6 +10,44 @@ class English91Test {
         .asJsonObject.entrySet().associate { it.key to it.value.asString }
     private val copy = InterfaceEnglish(all)
 
+    @Test fun countsKeepUserNamesAndTranslateOnlyUiLabels() {
+        for (catalog in listOf(all, all.entries.reversed().associate { it.toPair() })) {
+            val labels = InterfaceEnglish(catalog)
+            assertEquals("Playlist · 1 track", labels.render("歌单 · 1 首"))
+            assertEquals("Artist · 2 tracks", labels.render("歌手 · 2 首"))
+            assertEquals("歌单里的歌 · 1 track", labels.render("歌单里的歌 · 1 首"))
+            assertEquals("我的 NAS · Read-only · 1 track", labels.render("我的 NAS · 只读 · 1 首"))
+            assertEquals("1 tracks 乐队 · 1 track", labels.render("1 tracks 乐队 · 1 首"))
+            assertEquals("第九交响曲", labels.render("第九交响曲"))
+            assertEquals("Track 1 · 中文歌名", labels.render("第 1 首 · 中文歌名"))
+        }
+    }
+
+    @Test fun englishCountsUseSingularOnlyForOne() {
+        for (n in listOf(0, 1, 2, 11, 101)) {
+            val s = if (n == 1) "" else "s"
+            assertEquals("$n track$s", copy.render("$n 首"))
+            assertEquals("$n album$s", copy.render("$n 张"))
+            assertEquals("$n playlist$s", copy.render("$n 个"))
+            assertEquals("$n liked song$s", copy.render("$n 首收藏"))
+            assertEquals("$n update$s found", copy.render("检测到 $n 个更新"))
+            assertEquals("Device scan complete · $n track$s", copy.render("本机扫描完成，共 $n 首"))
+            assertEquals("Connected · $n liked song$s · $n playlist$s",
+                copy.render("已连接 · 收藏 $n 首 · 歌单 $n 个"))
+        }
+    }
+
+    @Test fun hiddenNightlyDoesNotTrapAnExistingInstall() {
+        assertEquals(listOf(UpdateLane.STABLE, UpdateLane.BETA), selectableUpdateLanes)
+        for (beta in listOf(true, false)) {
+            assertEquals(UpdateLane.STABLE, restoredUpdateLane("NIGHTLY", beta))
+            assertEquals(UpdateLane.BETA, restoredUpdateLane("BETA", beta))
+            assertEquals(UpdateLane.STABLE, restoredUpdateLane("STABLE", beta))
+        }
+        assertEquals(UpdateLane.STABLE, restoredUpdateLane(null, false))
+        assertEquals(UpdateLane.BETA, restoredUpdateLane(null, true))
+    }
+
     @Test fun offlineCatalogHasEnglishValuesAndMatchingArguments() {
         val param=Regex("%[1-3]")
         all.forEach { (key,value) ->

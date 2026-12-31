@@ -1,6 +1,6 @@
 <resources>
     <string name="qq_sms_wait">Try again in %1$d s</string>
-    <string name="qq_report_after_check">This request followed your verification step.</string>
+    <string name="qq_report_after_check">NightWave sent this request after you tapped Continue on the verification page.</string>
     <string name="qq_check_network">The verification page could not connect.</string>
     <string name="qq_check_timeout">The verification page took too long to load.</string>
     <string name="qq_check_engine">Android WebView is unavailable. Check for updates or use a QR code.</string>

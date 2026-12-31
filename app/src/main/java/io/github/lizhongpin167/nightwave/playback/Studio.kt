@@ -7,29 +7,93 @@ import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import io.github.lizhongpin167.nightwave.data.Appearance
+import io.github.lizhongpin167.nightwave.data.equalizerHz
+import io.github.lizhongpin167.nightwave.data.legacyBand
 import java.nio.ByteBuffer
 import kotlin.math.*
 
-internal data class Tone(val low:Float, val mid:Float, val high:Float, val level:Boolean) {
-    constructor(a:Appearance):this(gain(a.bass),gain(a.middle),gain(a.treble),a.level)
-    companion object { private fun gain(db:Int) = 10.0.pow(db / 20.0).toFloat() }
+internal data class Tone(val low: Float, val mid: Float, val high: Float, val level: Boolean,
+                         private val overrides: Map<Int, Int> = emptyMap()) {
+    constructor(a: Appearance) : this(gain(a.bass), gain(a.middle), gain(a.treble), a.level, a.eqOverrides)
+    // Publish a snapshot to both renderers; no map lookups or pow() in the sample loop.
+    val gains = equalizerHz.map { hz ->
+        overrides[hz]?.let { gain(it) } ?: legacyBand(hz, low, mid, high)
+    }
+    companion object { private fun gain(db: Int) = 10.0.pow(db.coerceIn(-9, 9) / 20.0).toFloat() }
 }
 
-// Two complementary splits, shared gain across channels. Never changes the frame count.
+// One constant-Q peaking biquad, transposed direct form II. Double precision
+// keeps the two low octaves stable even at high sample rates.
+private class Peak(hz: Int, rate: Int, channels: Int) {
+    private val valid = hz * 2 < rate
+    private val omega = 2 * PI * hz / rate
+    private val alpha = sin(omega) / (2 * sqrt(2.0))
+    private val cosine = cos(omega)
+    private val z1 = DoubleArray(channels)
+    private val z2 = DoubleArray(channels)
+    private var previous = 1f
+    private var b0 = 1.0
+    private var b1 = 0.0
+    private var b2 = 0.0
+    private var a2 = 0.0
+
+    fun configure(gain: Float): Boolean {
+        if (!valid) return false // Center is at or above this stream's Nyquist limit.
+        if (gain != previous) {
+            previous = gain
+            z1.fill(0.0)
+            z2.fill(0.0)
+            if (gain != 1f) {
+                val a = sqrt(gain.toDouble())
+                val norm = 1.0 / (1.0 + alpha / a)
+                b0 = (1.0 + alpha * a) * norm
+                b1 = -2.0 * cosine * norm // a1 == b1
+                b2 = (1.0 - alpha * a) * norm
+                a2 = (1.0 - alpha / a) * norm
+            }
+        }
+        return gain != 1f
+    }
+
+    fun process(input: Double, ch: Int): Double {
+        val output = b0 * input + z1[ch]
+        z1[ch] = b1 * (input - output) + z2[ch]
+        z2[ch] = b2 * input - a2 * output
+        return output
+    }
+}
+
+// Independent filter history for each channel and player; one shared dynamics gain.
 internal class ToneFilter(private val rate:Int, channels:Int) {
-    private val lows = FloatArray(channels)
-    private val body = FloatArray(channels)
-    private fun coefficient(hz:Int) = (1 - exp(-2 * PI * hz / rate)).toFloat()
-    private val a = coefficient(200)
-    private val b = coefficient(3200)
+    private val peaks = Array(equalizerHz.size) { Peak(equalizerHz[it], rate, channels) }
+    private val active = peaks.copyOf()
+    private var count = 0
+    private var configured: Tone? = null
     private val attack = 1f / (rate * channels * .012f)
     private val release = attack / 45
     private var power = .0225f
     private var gain = 1f
+
+    fun bypass(t: Tone): Boolean {
+        if (configured !== t) {
+            count = 0
+            for (i in peaks.indices) {
+                if (peaks[i].configure(t.gains[i])) active[count++] = peaks[i]
+            }
+            if (!t.level) {
+                gain = 1f
+                power = .0225f
+            }
+            configured = t
+        }
+        return count == 0 && !t.level
+    }
+
     fun sample(input:Int, ch:Int, t:Tone):Short {
-        lows[ch] += a * (input - lows[ch])
-        body[ch] += b * (input - body[ch])
-        val y = input*t.high + body[ch]*(t.mid-t.high) + lows[ch]*(t.low-t.mid)
+        if (configured !== t) bypass(t)
+        var sample = input.toDouble()
+        for (i in 0 until count) sample = active[i].process(sample, ch)
+        val y = sample.toFloat()
         if(t.level) {
             val p = y*y / 1073741824f
             power += (p-power) * if(p>power) attack else release
@@ -54,7 +118,7 @@ internal class Studio(context:Context, val tone:()->Tone): DefaultRenderersFacto
                 if (!inputBuffer.hasRemaining()) return
                 val t=tone()
                 val out=replaceOutputBuffer(inputBuffer.remaining())
-                if(!t.level && t.low==1f && t.mid==1f && t.high==1f) out.put(inputBuffer)
+                if(filter.bypass(t)) out.put(inputBuffer)
                 else while(inputBuffer.hasRemaining()) for(c in 0 until inputAudioFormat.channelCount)
                     out.putShort(filter.sample(inputBuffer.short.toInt(),c,t))
                 out.flip()

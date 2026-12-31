@@ -19,7 +19,7 @@ import androidx.compose.ui.unit.*
 import kotlin.math.abs
 
 @Composable internal fun QueueSwipe(enabled: Boolean, remove: (()->Unit)?, next: ()->Unit,
-                                    leftNextId: String? = null,
+                                    leftNextId: String? = null, reverse: Boolean = true,
                                     content: @Composable ()->Unit) {
     if(!enabled) { content(); return }
     val touch=LocalTouch.current
@@ -27,11 +27,11 @@ import kotlin.math.abs
     var direction by remember(leftNextId) { mutableIntStateOf(0) }
     val removeAction by rememberUpdatedState(remove)
     val nextAction by rememberUpdatedState(next)
-    val shift by animateFloatAsState(if (leftNextId == null) offset else -offset, label="queue-swipe")
+    val shift by animateFloatAsState(if (leftNextId == null && !reverse) offset else -offset, label="queue-swipe")
     Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).semantics {
         customActions=listOfNotNull(if(removeAction!=null) CustomAccessibilityAction("从队列移除"){removeAction?.invoke();true} else null,
             CustomAccessibilityAction("下一首播放"){nextAction();true})
-    }.pointerInput(remove!=null, leftNextId) {
+    }.pointerInput(remove!=null, leftNextId, reverse) {
         val limit=76.dp.toPx()
         if (leftNextId != null) {
             // Provider rows only own a deliberate left drag. Do not claim a pager swipe
@@ -78,7 +78,7 @@ import kotlin.math.abs
             }
         ) { change, amount ->
             change.consume()
-            offset=(offset+amount).coerceIn(if(removeAction==null) 0f else -limit*1.55f,limit*1.55f)
+            offset=(offset + (if (reverse) -amount else amount)).coerceIn(if(removeAction==null) 0f else -limit*1.55f,limit*1.55f)
             val target=when {offset<=-limit -> -1; offset>=limit -> 1; else -> 0}
             if(direction!=target && target!=0) touch.play(TouchCue.Tick)
             direction=target
@@ -86,7 +86,7 @@ import kotlin.math.abs
     }) {
         if(abs(shift)>1f) {
             val positive=shift>0
-            val playNext = positive || leftNextId != null
+            val playNext = (positive != reverse) || leftNextId != null
             val color=if(playNext) Accent else MaterialTheme.colorScheme.error
             val width=with(androidx.compose.ui.platform.LocalDensity.current){abs(shift).toDp()}
             Box(Modifier.matchParentSize(),contentAlignment=if(positive) Alignment.CenterStart else Alignment.CenterEnd) {

@@ -6,22 +6,19 @@ import java.util.concurrent.CancellationException
 
 class ArtworkBudgetTest {
     @Test fun phoneTabletAndLowMemory() {
-        assertEquals(1440, masterEdge(2600, false, false))
+        assertEquals(2048, masterEdge(2600, false, false))
         assertEquals(2048, masterEdge(3200, true, false))
         assertEquals(1080, masterEdge(3200, true, true))
-        assertEquals(960, masterEdge(1920, false, true))
+        assertEquals(1080, masterEdge(1920, false, true))
     }
-    @Test fun sharpAndStrongBlurUseDifferentBudgets() {
-        for (tablet in listOf(false, true)) {
-            for (library in listOf(false, true)) {
-                val sizes = (0..8).map { backdropEdge(tablet, it, library) }
-                assertTrue(sizes.zipWithNext().all { (a, b) -> a >= b })
-                assertTrue(sizes.first() > sizes.last())
-            }
-        }
-        assertEquals(2048, backdropEdge(true, 0, false))
-        assertEquals(800, backdropEdge(false, 8, false))
-        assertEquals(640, backdropEdge(true, 8, true))
+    @Test fun onlyLibraryReducesResolutionForStrongBlur() {
+        val sizes = (0..8).map { libraryBackdropEdge(it) }
+        assertTrue(sizes.zipWithNext().all { (a, b) -> a >= b })
+        assertEquals(1024, sizes.first())
+        assertEquals(800, sizes[3])
+        assertEquals(640, sizes.last())
+        assertTrue(sizes.all { it < masterEdge(2560, true, false) })
+        assertTrue(sizes.all { it < masterEdge(1920, false, true) })
     }
     @Test fun localAndRemoteAspectRatioNeverUpscaled() {
         assertEquals(300 to 300, artworkSize(300, 300, 1440))

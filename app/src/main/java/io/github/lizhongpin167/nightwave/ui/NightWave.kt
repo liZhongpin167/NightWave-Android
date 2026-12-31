@@ -2,17 +2,21 @@
 package io.github.lizhongpin167.nightwave.ui
 
 import io.github.lizhongpin167.nightwave.R
+import io.github.lizhongpin167.nightwave.orbit.OrbitController
+import io.github.lizhongpin167.nightwave.orbit.spotifyDockPlaying22
+import io.github.lizhongpin167.nightwave.orbit.SpotifyDockSheets22
+import io.github.lizhongpin167.nightwave.orbit.QueuePane
+import io.github.lizhongpin167.nightwave.orbit.closeDockVisits22
 import androidx.core.content.edit
 import android.Manifest
-import android.content.Intent
 import android.os.Build
+import io.github.lizhongpin167.nightwave.provider.kugou.*
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -36,7 +40,11 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.lizhongpin167.nightwave.cloud.cloud
 import io.github.lizhongpin167.nightwave.data.*
 
-@Composable fun NightWave(model: PlayerModel, qq:Boolean=false) {
+@Composable internal fun NightWave(model: PlayerModel, qq:Boolean=false, kugou:Boolean=false,
+    spotify:OrbitController?=null) {
+    val kg = if (kugou) androidx.lifecycle.viewmodel.compose.viewModel<io.github.lizhongpin167.nightwave.provider.kugou.KugouState>() else null
+    val kgLogin = if (kugou) androidx.lifecycle.viewmodel.compose.viewModel<io.github.lizhongpin167.nightwave.provider.kugou.KgAccount>() else null
+    if (kgLogin != null) DisposableEffect(kgLogin) { onDispose { kgLogin.dismiss() } }
     val qqModel = if (qq) androidx.lifecycle.viewmodel.compose.viewModel<io.github.lizhongpin167.nightwave.provider.qq.QqLibrary>() else null
     val qqActivity = androidx.activity.compose.LocalActivity.current
     if (qqModel != null) DisposableEffect(qqModel) {
@@ -59,25 +67,20 @@ import io.github.lizhongpin167.nightwave.data.*
     val scopeLists = remember(lists,scopeId) { if(scopeId.isEmpty()) lists else lists.filter { it.sourceId==scopeId } }
     val downloads by model.downloads.collectAsStateWithLifecycle()
     val appearance by model.appearance.collectAsStateWithLifecycle()
-    val playing by model.state.collectAsStateWithLifecycle()
+    val libraryPlaying by model.state.collectAsStateWithLifecycle()
+    val dockDevice by model.app.playbackHandoff.dockDevice.collectAsStateWithLifecycle()
     val message by model.message.collectAsStateWithLifecycle()
     val confirmation by model.confirmation.collectAsStateWithLifecycle()
     val ftpsConfirmation by model.ftpsConfirmation.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val page = remember(context) { context.getSharedPreferences("last_page", android.content.Context.MODE_PRIVATE) }
-    val tabKey=if(qq) "qq_tab" else "dock3"
-    val playerKey=if(qq) "qq_player" else "player"
+    val tabKey=when { kugou -> "kg_tab"; qq -> "qq_tab"; else -> "dock3" }
+    val playerKey=when { kugou -> "kg_player"; qq -> "qq_player"; else -> "player" }
     // A library shortcut lands on the new provider's library, not its last open player.
     val intoLibrary = (LocalLibraryNavigation.current?.direction ?: 0) != 0
-    var tab by rememberSaveable { mutableIntStateOf(if (intoLibrary) 1 else page.getInt(tabKey, 0).coerceIn(0, 2)) }
+    var tab by rememberSaveable { mutableIntStateOf(if (intoLibrary) 1 else page.getInt(tabKey, if (kugou) 1 else 0).coerceIn(0, 2)) }
     var expanded by rememberSaveable { mutableStateOf(!intoLibrary && page.getBoolean(playerKey, false)) }
     val hostActivity = androidx.activity.compose.LocalActivity.current
-    val focus = rememberPlayerFocus()
-    LaunchedEffect(loadedTracks, playing.id) {
-        if (playing.id.isNotEmpty() && loadedTracks != null && tracks.none { it.id == playing.id }) {
-            focus.close()
-        }
-    }
     val pageStates = rememberSaveableStateHolder()
     LaunchedEffect(page) {
         snapshotFlow { tab to expanded }.collect { (destination, player) ->
@@ -95,17 +98,66 @@ import io.github.lizhongpin167.nightwave.data.*
     var sleep by remember { mutableStateOf(false) }
     var playlistTrack by remember { mutableStateOf<Track?>(null) }
     val snack = remember { SnackbarHostState() }
-    val current = remember(tracks, playing.id) { tracks.firstOrNull { it.id == playing.id } }
+    val kgPreviews by model.app.kugou.previews.collectAsStateWithLifecycle()
+    val previewLabel = word(R.string.kg_playing_preview)
+    // Browsing a library never chooses the audio engine. The rail and the phone
+    // dock, including their shared-element destination, use the same live port.
+    val spotifyState = spotify?.state?.collectAsStateWithLifecycle()?.value
+    val orbit = spotify?.takeIf { useSpotifyDock22(dockDevice, spotifyState, libraryPlaying) }
+    val port: PlayerPort = orbit ?: model
+    val playing = if (orbit != null) spotifyDockPlaying22(orbit, expanded) else libraryPlaying
+    if (orbit != null) {
+        LaunchedEffect(orbit, expanded) { orbit.expanded = expanded }
+        DisposableEffect(orbit) {
+            orbit.dockVisible = true
+            onDispose {
+                orbit.closeDockVisits22()
+                orbit.dockVisible = false
+                orbit.expanded = false
+                orbit.deviceSheet = false
+                orbit.showOrder = false
+            }
+        }
+    }
+    val current = if (orbit != null) playing.metadata else remember(tracks, playing.id, kgPreviews, previewLabel) {
+        if (playing.id.isBlank()) null else tracks.firstOrNull { it.id == playing.id }?.let {
+            if (it.id in kgPreviews) it.copy(title = it.title + " · " + previewLabel) else it
+        }
+    }
+    // expanded records intent. Only a resolved player can own Back, gestures or
+    // the window. The two remembered provider callbacks below also need live state.
+    val showExpanded by rememberUpdatedState(expanded && current != null)
+    val focus = rememberPlayerFocus(showExpanded)
+    val queueReady by io.github.lizhongpin167.nightwave.playback.PlaybackService.queueReady.collectAsStateWithLifecycle()
+    LaunchedEffect(expanded, showExpanded, queueReady, loadedTracks != null, playing.id) {
+        if (!showExpanded) {
+            // null means restoration is still in flight. A fresh play request may
+            // already be visible to MediaController ahead of the service callback.
+            if (orbit == null && queueReady == false && model.controller?.currentMediaItem == null) expanded = false
+            if (!expanded || (loadedTracks != null && playing.id.isNotEmpty())) focus.close()
+        }
+    }
+    val playKg: io.github.lizhongpin167.nightwave.provider.kugou.KgPlay = { songs, index ->
+        if (model.playKugou(songs, index)) expanded = true
+    }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
         if(allowed) sources.firstOrNull { it.id == "local" }?.let(model::scan)
         else model.message.value = "没有音乐权限，仍可添加 NAS 来源"
     }
     val notifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
+    val folderError = word(R.string.library_folder_denied)
     val folder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
-        if(uri != null) {
-            context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            model.action { model.repo.addFolder(uri) }
+        // Adding a library never expands the separate list of writable lyric folders.
+        if (uri == null) return@rememberLauncherForActivityResult
+        val readable = persistTreeAccess(write = false) { flags ->
+            context.contentResolver.takePersistableUriPermission(uri, flags)
         }
+        if (readable) model.action { model.repo.addFolder(uri) }
+        else model.message.value = folderError
+    }
+    fun addLocalFolder() {
+        try { folder.launch(null) }
+        catch (_: RuntimeException) { model.message.value = folderError }
     }
     fun scanPhone() { permission.launch(if(Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_AUDIO else Manifest.permission.READ_EXTERNAL_STORAGE) }
     val feedback=displayLabel(message)
@@ -120,6 +172,8 @@ import io.github.lizhongpin167.nightwave.data.*
     var greet by rememberSaveable { mutableStateOf(page.getBoolean("greet",false)) }
     var fromSources by rememberSaveable { mutableStateOf(false) }
     fun navigate(to: String) {
+        // A deliberate visit outranks an old player request still awaiting its queue.
+        if (!showExpanded) expanded = false
         fromSources = route == "管理来源" && to in libraryRoutes
         val mode = when (to) {
             "我的歌单" -> "歌单"
@@ -162,6 +216,21 @@ import io.github.lizhongpin167.nightwave.data.*
     val qqSession = qqModel?.screen?.collectAsStateWithLifecycle()?.value
     val gateway = qqSession?.gateway
     val closeFocus by rememberUpdatedState(focus.close)
+    val kgOwner = kgLogin?.profile?.id
+    var kgSearchParent by rememberSaveable(kgOwner) { mutableStateOf("") }
+    val kgTrail = remember(kgOwner) { KgTrail() }
+    val explorer = remember(kgOwner, model) {
+        kgOwner?.let {
+            KgExplorer(model.app.kugou, model) { target, art, origin ->
+                val entry = kgTrail.push(target, route, showExpanded, art, origin)
+                if (entry != null) {
+                    closeFocus()
+                    expanded = false
+                    navigate(entry.route)
+                }
+            }
+        }
+    }
     val qqPages = key(gateway) { rememberSaveableStateHolder() }
     val hub = remember(qqModel, gateway, qqPages) {
         if (qqModel != null && gateway != null) QqHub(qqModel, gateway, qqPages::removeState, visit = { next ->
@@ -169,7 +238,7 @@ import io.github.lizhongpin167.nightwave.data.*
             expanded = false
             navigate(next)
         }, playerOrigin = {
-            if (expanded) QqPlayerOrigin(route, fromSources, fromAlbums) else null
+            if (showExpanded) QqPlayerOrigin(route, fromSources, fromAlbums) else null
         }) else null
     }
     val likedId = qqSession?.shelf?.lists?.firstOrNull { it.dirId == 201 }?.id
@@ -185,10 +254,22 @@ import io.github.lizhongpin167.nightwave.data.*
     LaunchedEffect(hub, route) {
         if (route.startsWith("qq:") && hub?.here(route) == null) route = ""
     }
+    LaunchedEffect(route, kgLogin?.profile?.id) {
+        if (route.startsWith(KG_DETAIL) && kgTrail.current?.route != route ||
+            route.startsWith("kg:list:") && route != kgLogin?.visit?.route ||
+            route.startsWith("kg:") && route != "kg:catalog" && kgLogin?.profile == null) route = ""
+    }
     fun openTab(destination: Int) {
+        if (!showExpanded) expanded = false
+        if (destination != tab) {
+            kgLogin?.dismiss()
+            kgLogin?.closeTracks()
+        }
         if (tab != destination && qqSession?.step == io.github.lizhongpin167.nightwave.provider.qq.QqStep.PHONE)
             qqModel?.cancelCode()
         hub?.clear()
+        kgTrail.clear()
+        explorer?.back()
         fromSources=false
         fromAlbums=false
         route = ""
@@ -196,32 +277,49 @@ import io.github.lizhongpin167.nightwave.data.*
         history = history.filter { it != destination } + tab
         tab = destination
     }
-    val mainPager = rememberNavigationPager(tab, 3, appearance.motion, ::openTab)
+    val mainPager = rememberNavigationPager(tab, ROOT_TAB_COUNT, appearance.motion, ::openTab)
     val homeHeader = rememberHomeHeader()
+    fun artistTravel(from: String, to: String): Boolean =
+        hub?.playlistArtist(from, to) == true ||
+            kgArtistTravel(kgTrail.here(from), to) || kgArtistTravel(kgTrail.here(to), from)
     fun coveredRoute(from: String, to: String): Boolean =
         from.startsWith("list:") || to.startsWith("list:") ||
-            hub?.playlistCover(from, to) == true
+            kgLogin?.visit?.covers(from, to) == true || hub?.playlistCover(from, to) == true
+    fun focusedArtwork(key: String): String? {
+        kgLogin?.visit?.takeIf { it.route == key }?.let { return it.key }
+        val place = hub?.here(key) ?: return null
+        return place.list?.let { qqPlaylistKey(place.fromPage, it.id.value) } ?: place.albumTravelKey
+    }
+    fun searchRoute(key: String): Boolean = key == "搜索" || key == "kg:search" ||
+        hub?.here(key)?.let { it.kind == null && it.list == null && it.section == null } == true
 
     val renderedRoute = route
     val renderedTab = tab
     val qqRoute = renderedRoute.startsWith("qq:") && hub != null
-    val playerOrigin = hub?.here(renderedRoute)?.playerOrigin
-    val returnToPlayer = playerOrigin != null && !expanded && current != null
+    val kgPlace = kgTrail.here(renderedRoute)
+    val playerOrigin = hub?.here(renderedRoute)?.playerOrigin ?:
+        kgPlace?.takeIf { it.fromPlayer }?.let { QqPlayerOrigin(it.parent, false, false) }
+    val returnToPlayer = playerOrigin != null && !showExpanded && current != null
     val parentRoute = when {
+        renderedRoute in managementPages -> managementParent(renderedRoute)
         qqRoute -> hub?.parent().orEmpty()
+        kgPlace != null -> kgPlace.parent
+        renderedRoute == "kg:search" -> kgSearchParent
+        renderedRoute == kgLogin?.visit?.route -> kgLogin?.visit?.parent.orEmpty()
         fromSources -> "管理来源"
         fromAlbums && renderedRoute.startsWith("discover:") -> "挖掘专辑"
         else -> ""
     }
     fun goUp() {
-        if (expanded || tab != renderedTab || route != renderedRoute) return
+        if (showExpanded || tab != renderedTab || route != renderedRoute) return
         val parent = if (qqRoute) hub?.pop(renderedRoute).orEmpty() else parentRoute
         if (qqRoute && parent == renderedRoute) return
+        if (kgPlace != null) kgTrail.pop(renderedRoute)
         // The player's background may be a settings subpage outside the QQ stack.
         route = playerOrigin?.route ?: parent
         fromSources = playerOrigin?.fromSources ?: false
         fromAlbums = playerOrigin?.fromAlbums ?: false
-        if (returnToPlayer) expanded = true
+        expanded = returnToPlayer
     }
 
     val art = current?.cover.orEmpty()
@@ -234,31 +332,38 @@ import io.github.lizhongpin167.nightwave.data.*
         val sourceLayer = rememberSourceLayer(sourceDialog)
         val previousTab = history.lastOrNull() ?: 0
         val fromTab = tab
-        val tabBack = remember(fromTab, previousTab, predictive, expanded, route) { Animatable(0f) }
-        NightBackHandler(!expanded && route.isEmpty() && previousTab != tab,
+        val tabBack = remember(fromTab, previousTab, predictive, showExpanded, route) { Animatable(0f) }
+        NightBackHandler(!showExpanded && route.isEmpty() && previousTab != tab,
             { fraction, sign -> tabBack.snapTo(fraction * sign) },
             { tabBack.animateTo(0f, spring(stiffness = 480f)) },
             { tabBack.animateTo(kotlin.math.sign(tabBack.value), tween(155)) }) {
-            if (tab != fromTab || (history.lastOrNull() ?: 0) != previousTab || expanded || route.isNotEmpty())
+            if (tab != fromTab || (history.lastOrNull() ?: 0) != previousTab || showExpanded || route.isNotEmpty())
                 return@NightBackHandler
             if (tabBack.value != 0f) mainPager.requestScrollToPage(previousTab)
+            expanded = false
             tab = previousTab
             history = history.dropLast(1)
         }
-        CompositionLocalProvider(LocalQqHub provides hub) {
+        CompositionLocalProvider(LocalQqHub provides hub, LocalKgExplorer provides explorer) {
+            if (explorer != null && kgOwner != null)
+                KgArtistPicker(explorer, model.app.kugou, kgOwner)
         hub?.Dialogs(model)
         AlternateDialog(model)
         Box(Modifier.fillMaxSize().then(sourceLayer.backdrop())
             .then(if(sourceLayer.present) Modifier.clearAndSetSemantics {} else Modifier)) {
-            val showExpanded = expanded && current != null
-            PlayerStage(current?.cover,showExpanded,appearance,playing.playing,!focus.active,{expanded=false},prepared,
-                expand = { expanded = true }, backToPlayer = if (returnToPlayer) ::goUp else null){showPlayer,links->
+            PlayerStage(current?.cover,showExpanded,appearance,playing.playing,!focus.active && orbit?.deviceSheet != true,{expanded=false},prepared,
+                expand = if (current != null) ({ expanded = true }) else null,
+                backToPlayer = if (returnToPlayer) ::goUp else null){showPlayer,links->
             if(showPlayer && current != null) {
-                focus.Display(expanded, current, playing, appearance, model) {
-                    pageStates.SaveableStateProvider("expanded-player") {
-                        ExpandedPlayer(current, playing, appearance, model, coverAccent, links,
-                            active = expanded && !focus.active, onFocus = focus.open,
-                            queue = { close -> PlayQueue(model, playing, close) }) { expanded = false }
+                focus.Display(showExpanded, current, playing, appearance, port) {
+                    pageStates.SaveableStateProvider(if (orbit == null) "expanded-player" else "expanded-spotify") {
+                        ExpandedPlayer(current, playing, appearance, port, coverAccent, links,
+                            active = showExpanded && !focus.active, onFocus = focus.open,
+                            queue = when {
+                                orbit == null -> { close -> PlayQueue(model, playing, close) }
+                                playing.queueOwner == QueueOwner.NIGHTWAVE -> { close -> QueuePane(orbit, close = close) }
+                                else -> null
+                            }) { expanded = false }
                     }
                 }
             } else if (!showPlayer) LibrarySurface(art, appearance, libraryBlur) {
@@ -268,16 +373,27 @@ import io.github.lizhongpin167.nightwave.data.*
                 if (!showExpanded) SideEffect { lastVisible = renderedRoute }
                 val browserRoute = if (showExpanded) lastVisible else renderedRoute
                 val collection = hub?.here(browserRoute)?.takeIf { it.list != null }
-                val playlistImage = rememberPlaylistImage(if (collection?.list?.dirId == 201) hub?.likedArtwork.orEmpty() else collection?.list?.realCover.orEmpty())
-                if (hub != null) PlaylistAtmosphere(collection, playlistImage)
-                WaveFrame(current, playing, model, appearance, links,
+                val kgVisit = kgLogin?.visit?.takeIf { it.route == browserRoute }
+                val localFilter = remember(browserRoute, tab) {
+                    if (!qq && !kugou && (browserRoute in libraryRoutes ||
+                            browserRoute.startsWith("list:"))) PlaylistFilter() else null
+                }
+                val activeLocal = localFilter?.takeIf { it.attached }
+                val filter = collection?.filter ?: kgVisit?.filter ?: activeLocal
+                val filtering = filter?.expanded == true
+                androidx.activity.compose.BackHandler(!showExpanded && filtering) { filter?.close() }
+                val canReturn = !showExpanded && !returnToPlayer && !filtering
+                val playlistImage = rememberPlaylistImage(kgVisit?.cover ?: if (collection?.list?.dirId == 201) hub?.likedArtwork.orEmpty() else collection?.list?.realCover.orEmpty())
+                if (hub != null || kugou) PlaylistAtmosphere(collection, playlistImage,
+                    kgVisit?.compact)
+                WaveFrame(current, playing, port, appearance, links,
                     tab, tab + (previousTab - tab) * kotlin.math.abs(tabBack.value), ::openTab, { expanded = true }) { dock ->
                 val overlayDock = LocalActiveRail.current == Rail.Bottom && !miuix && appearance.liquidNavigation &&
                     Build.VERSION.SDK_INT >= 31 && androidx.compose.ui.platform.LocalView.current.isHardwareAccelerated
                 val masks = if (overlayDock) remember { DockMasks() } else null
-                val routeClock = rememberPageClock(browserRoute, parentRoute, !expanded && !returnToPlayer, ::goUp,
-                    LocalNightMotion.current.decorative, ::coveredRoute) { from, to -> hub?.playlistArtist(from, to) == true }
-                    .withScaffoldArtwork(::coveredRoute)
+                val routeClock = rememberPageClock(browserRoute, parentRoute, canReturn, ::goUp,
+                    LocalNightMotion.current.decorative, ::coveredRoute, ::artistTravel, ::searchRoute)
+                    .withScaffoldArtwork(::focusedArtwork, ::coveredRoute)
                 val flight = routeClock.trip
                 Scaffold(modifier=(if(depth.intValue>0 && Build.VERSION.SDK_INT>=31) Modifier.graphicsLayer {
                     val amount = if (depth.intValue > 1) 1f else 1f - (sheetBack?.floatValue ?: 0f)
@@ -290,11 +406,15 @@ import io.github.lizhongpin167.nightwave.data.*
                     val headerMotion = LocalNightMotion.current
                     val heading = routeClock.pages
                     val swipe by routeClock.direction
-                    val pageMs = headerMotion.duration(NightMotion.PAGE)
+                    val pageMs = headerMotion.duration(if (routeClock.searching) NightMotion.PEER else NightMotion.PAGE)
                     heading.AnimatedContent(modifier = Modifier.fillMaxWidth().statusBarsPadding().then(links.header),
                         transitionSpec = {
                             if (swipe != 0f) return@AnimatedContent predictivePagePop(swipe, pageMs).using(
                                 SizeTransform(clip = false) { _, _ -> tween(pageMs, easing = LinearEasing) })
+                            val pop = targetState.isEmpty() || routeClock.returning
+                            val resize = SizeTransform(clip = false) { _, _ -> tween(pageMs, easing = LinearEasing) }
+                            if (headerMotion.light) return@AnimatedContent pageFade(pop, pageMs).using(resize)
+                            if (routeClock.searching) return@AnimatedContent searchPageTransition(pop, pageMs).using(resize)
                             // A translating row would drag the takeoff point of the compact cover.
                             // Keep both rows anchored and let the shared clock move the image.
                             if (flight != null) {
@@ -306,12 +426,14 @@ import io.github.lizhongpin167.nightwave.data.*
                                         tween(ms, easing = Easing { playlistCoverProgress(it, routeClock.returning) })
                                     })
                             }
-                            val sign = if (targetState.isEmpty()) -1 else 1
-                            val enter = fadeIn(headerMotion.transition(235)) +
-                                slideInHorizontally(headerMotion.travel(330)) { sign * it / 7 }
-                            val exit = fadeOut(headerMotion.transition(160)) +
-                                slideOutHorizontally(headerMotion.travel(290)) { -sign * it / 7 }
-                            (enter togetherWith exit).using(SizeTransform(clip = false) { _, _ -> headerMotion.travel(320) })
+                            val sign = if (pop) -1 else 1
+                            val slide = tween<androidx.compose.ui.unit.IntOffset>(pageMs, easing = LinearEasing)
+                            val fade = pageMs * 3 / 4
+                            val enter = fadeIn(tween(fade, pageMs - fade, easing = LinearEasing)) +
+                                slideInHorizontally(slide) { sign * it / 8 }
+                            val exit = fadeOut(tween(fade, easing = LinearEasing)) +
+                                slideOutHorizontally(slide) { -sign * it / 8 }
+                            (enter togetherWith exit).using(resize)
                         }) { route ->
                     val headingArt = headingArtwork(routeClock, route)
                     val headingPlace = hub?.here(route)?.takeIf { it.list != null }
@@ -321,11 +443,14 @@ import io.github.lizhongpin167.nightwave.data.*
                             if (it == EnterExitState.Visible) 0f else 1f
                         }
                         Modifier.predictivePageDepth(route == heading.targetState, swipe) { hidden.value }.pageInput(false)
-                    } else Modifier.pageInput(route == browserRoute && flight == null)
+                    } else Modifier.pageInput(route == browserRoute && flight == null && !routeClock.searching)
                     Row(Modifier.fillMaxWidth().then(headerSlide).padding(horizontal = 16.dp)
                         .then(if (rootHome) homeHeader.inset else Modifier.padding(vertical = 10.dp)),
                         verticalAlignment=Alignment.CenterVertically) {
                         val title = when {
+                            route.startsWith(KG_DETAIL) -> kgTrail.here(route)?.target?.heading().orEmpty()
+                            route == "kg:search" -> word(R.string.search)
+                            kugou && route.startsWith("kg:") -> kgTitle(route, kgLogin?.visit)
                             route.startsWith("qq:") -> hub?.here(route)?.label() ?: word(R.string.qq_title)
                             route.startsWith("discover:") -> displayLabel("挖掘专辑")
                             route in libraryRoutes || route.startsWith("list:") ->
@@ -333,28 +458,42 @@ import io.github.lizhongpin167.nightwave.data.*
                             route.isNotEmpty() -> displayLabel(route)
                             tab==1 -> displayLabel("音乐库")
                             tab==2 -> displayLabel("管理")
-                            greet -> welcomeTitle(if (qq) "" else nickname)
+                            greet -> welcomeTitle(if (qq || kugou) "" else nickname)
                             else -> homePrompt()
                         }
                         val backAction: () -> Unit = {
-                            (hostActivity as? androidx.activity.ComponentActivity)?.onBackPressedDispatcher?.onBackPressed()
+                            if (filtering) filter?.close()
+                            else (hostActivity as? androidx.activity.ComponentActivity)?.onBackPressedDispatcher?.onBackPressed()
                                 ?: goUp()
                         }
                         val qqShelf = qqSession?.takeIf {
                             it.step == io.github.lizhongpin167.nightwave.provider.qq.QqStep.LIBRARY
                         }?.shelf
+                        val kgAccount = kgLogin?.profile
                         when {
+                            rootHome && kgAccount != null ->
+                                io.github.lizhongpin167.nightwave.provider.kugou.KgHeading(
+                                    requireNotNull(kgLogin), greet, Modifier.weight(1f).then(homeHeader.identity))
                             rootHome && qqShelf != null && gateway != null ->
                                 HomeIdentity(qqShelf.name, qqShelf.avatar, greet, Modifier.weight(1f).then(homeHeader.identity), gateway.owner)
-                            rootHome && !qq && (nickname.isNotBlank() || avatar.isNotBlank()) ->
+                            rootHome && !qq && !kugou && (nickname.isNotBlank() || avatar.isNotBlank()) ->
                                 HomeIdentity(nickname, avatar, greet, Modifier.weight(1f).then(homeHeader.identity), "local")
                             rootHome -> WavePageTitle(title, false, Modifier.weight(1f).padding(start = 6.dp)
                                 .heightIn(min = 48.dp).then(homeHeader.identity))
                             else -> BrowserHeading(title, route.isNotEmpty(), leading = {
                                 CompositionLocalProvider(LocalTabArtwork provides headingArt, LocalPlaylistImage provides playlistImage) {
                                     PlaylistTitleArt(headingPlace)
+                                    KgTitleArt(kgLogin?.visit?.takeIf { it.route == route })
                                 }
                             }, back = backAction)
+                        }
+                        // Keep each header's own icon through a back preview, not the target page's filter.
+                        PlaylistFilterButton(headingPlace?.filter ?: kgLogin?.visit?.takeIf { it.route == route }?.filter
+                            ?: activeLocal?.takeIf { route == browserRoute }, hint = R.string.qq_filter)
+                        if (kugou && tab != 2 && (route.isEmpty() || route == "kg:catalog") && kgAccount != null) {
+                            WaveIconButton({ kgSearchParent = route; navigate("kg:search") }) {
+                                Icon(Icons.Default.Search, word(R.string.kg_search))
+                            }
                         }
                         if (route=="下载管理" && downloadTasksAvailable) {
                             WaveIconButton({showDownloadTasks=true}) { Icon(Icons.Default.Download,displayLabel("下载任务")) }
@@ -362,7 +501,7 @@ import io.github.lizhongpin167.nightwave.data.*
                         if (hub != null && tab != 2 && (route.isEmpty() || hub.here(route)?.section != null)) {
                             WaveIconButton(hub::search) { Icon(Icons.Default.Search, word(R.string.q4_search)) }
                         }
-                        if((route=="" && !qq) || route=="管理来源") {
+                        if((route=="" && !qq && !kugou) || route=="管理来源") {
                             val add = tab==2 || route=="管理来源"
                             val headerTouch = LocalTouch.current
                             val circle = androidx.compose.foundation.shape.CircleShape
@@ -384,9 +523,11 @@ import io.github.lizhongpin167.nightwave.data.*
                     // Solid docks (including pre-31 fallback) reserve their height once.
                     val dockHeight = padding.calculateBottomPadding()
                     CompositionLocalProvider(LocalPlaylistImage provides playlistImage,
+                        LocalSearchHostActive provides !showExpanded,
                         LocalDockMasks provides masks, LocalLibraryBottomPadding provides (if (overlayDock) dockHeight else 0.dp)) {
                     val returning = tabBack.value != 0f && tab == mainPager.currentPage
-                    HorizontalPager(state = mainPager, beyondViewportPageCount = if (returning) 2 else 0, userScrollEnabled = !returning && route.isEmpty() && mainPager.settledPage != 0,
+                    RootTabPager(state = mainPager, selected = tab, previous = previousTab.takeIf { returning },
+                        userScrollEnabled = !returning && route.isEmpty() && mainPager.settledPage != 0,
                         modifier = Modifier.fillMaxSize().padding(
                         start = padding.calculateStartPadding(direction), top = padding.calculateTopPadding(),
                         end = padding.calculateEndPadding(direction),
@@ -409,19 +550,42 @@ import io.github.lizhongpin167.nightwave.data.*
                             val rootScroll = if (selectedTab == 0) homeHeader.list else androidx.compose.foundation.lazy.rememberLazyListState()
                             // Keep nested horizontal shelves (not just the outer column) at the tapped card.
                             val homeState = rememberSaveableStateHolder()
-                            ArtworkPage(if(activeTab) browserRoute else "", parentRoute, activeTab && !expanded && !returnToPlayer,
+                            ArtworkPage(if(activeTab) browserRoute else "", parentRoute, activeTab && canReturn,
                                 ::goUp, anchored = { from, to ->
                                 from.startsWith("discover:") || to.startsWith("discover:")
-                            }, playlistCover = ::coveredRoute, artistLift = { from, to -> hub?.playlistArtist(from, to) == true },
+                            }, playlistCover = ::coveredRoute, artistLift = ::artistTravel,
                                 clock = if (activeTab) routeClock else null) { screen ->
+                            CompositionLocalProvider(LocalSearchHostActive provides
+                                (LocalSearchHostActive.current && activeTab && screen == browserRoute && !returning)) {
                             Box(if (selectedTab == 0 && screen.isEmpty()) homeHeader.content else Modifier) {
                             when {
+                                screen.startsWith(KG_DETAIL) -> {
+                                    val detail = kgTrail.here(screen)
+                                    if (detail != null && explorer != null && kgOwner != null)
+                                        KgEntityPage(detail, explorer, kgOwner, activeTab && screen == route && !showExpanded, playKg)
+                                }
+                                screen == "kg:search" && kgOwner != null -> {
+                                    homeState.SaveableStateProvider("kg-search:" + kgOwner) {
+                                        KgSearchPage(kgOwner, activeTab && route == screen && !showExpanded, playKg)
+                                    }
+                                }
+                                kg != null && screen == "kg:catalog" && selectedTab in 0..1 ->
+                                    io.github.lizhongpin167.nightwave.provider.kugou.KugouBrowse(
+                                        kg, activeTab && route == screen && !showExpanded, kgLogin?.profile?.id, playKg)
+                                kgLogin != null && (screen.isEmpty() || screen.startsWith("kg:")) ->
+                                    homeState.SaveableStateProvider(screen.ifEmpty { "kgroot" }) {
+                                    io.github.lizhongpin167.nightwave.provider.kugou.KugouLibrary(
+                                        kgLogin, selectedTab, activeTab && route == screen && !showExpanded, rootScroll, greet,
+                                        {greet=it;page.edit { putBoolean("greet",it) }}, ::navigate,
+                                        {sleep=true}, {openTab(1)}, playKg, screen)
+                                    }
                                 qqModel != null && (screen.isEmpty() || screen.startsWith("qq:")) ->
                                     qqPages.SaveableStateProvider(screen.ifEmpty { "root-$selectedTab" }) {
                                         val origin = remember(hub, screen) { hub?.here(screen)?.fromPage.orEmpty() }
                                         CompositionLocalProvider(LocalCardPage provides screen, LocalCardParent provides origin) {
                                             QqPage(qqModel, selectedTab, screen, rootScroll, model, ::navigate,
-                                                greet,{greet=it;page.edit { putBoolean("greet",it) }},{sleep=true}, activeTab)
+                                                greet,{greet=it;page.edit { putBoolean("greet",it) }},{sleep=true},
+                                                activeTab && screen == route && !showExpanded)
                                         }
                                     }
                                 screen.isEmpty() -> homeState.SaveableStateProvider("home") {
@@ -430,17 +594,24 @@ import io.github.lizhongpin167.nightwave.data.*
                                         ::navigate,{playlistTrack=it},{sleep=true})
                                 }
                                 screen in libraryRoutes || screen.startsWith("list:") -> if (loadedTracks != null && loadedLists != null)
-                                    LibraryPager(libraryTracks,sources + libraryTracks.filter { it.cloud }.distinctBy { it.sourceId }.map { Source(it.sourceId,it.metadataKey,"PLUGIN") },lists,model,page,!expanded && mainPager.settledPage == selectedTab && screen==route,appearance.motion,{playlistTrack=it},{scanPhone()},{folder.launch(null)},
-                                        screen.takeIf { it.startsWith("list:") }?.removePrefix("list:"), ::goUp) { libraryFilter = it }
+                                    LibraryPager(libraryTracks,sources + libraryTracks.filter { it.cloud }.distinctBy { it.sourceId }.map { Source(it.sourceId,it.metadataKey,"PLUGIN") },lists,model,page,!showExpanded && mainPager.settledPage == selectedTab && screen==route,appearance.motion,{playlistTrack=it},{scanPhone()},::addLocalFolder,
+                                        screen.takeIf { it.startsWith("list:") }?.removePrefix("list:"), ::goUp,
+                                        toolbarFilter = localFilter?.takeIf { screen == browserRoute && selectedTab == tab }) { libraryFilter = it }
                                 screen=="下载管理" -> DownloadsPage(downloads, tracks, model,
                                     showDownloadTasks, { showDownloadTasks = false }, { downloadTasksAvailable = it },
                                     { if (Build.VERSION.SDK_INT >= 33) notifications.launch(Manifest.permission.POST_NOTIFICATIONS) })
-                                screen=="管理来源" -> SourcesPage(sources,libraryTracks,model,::openSourceForm,{folder.launch(null)},::scanPhone,::navigate)
+                                screen=="管理来源" -> SourcesPage(sources,libraryTracks,model,::openSourceForm,::addLocalFolder,::scanPhone,::navigate)
                                 screen=="下载目录" -> MusicDirectory(model)
-                                screen=="文件夹" || screen=="风格" -> GroupBrowser(activeTab && !expanded && screen==route,screen,scoped,model,{playlistTrack=it})
+                                screen=="文件夹" || screen=="风格" -> GroupBrowser(activeTab && !showExpanded && screen==route,screen,scoped,model,{playlistTrack=it})
                                 screen==ABOUT_TITLE -> AboutWave()
+                                screen in managementPages -> homeState.SaveableStateProvider(screen) {
+                                    ManagementPage(screen, appearance, ::navigate, ::goUp) { value ->
+                                        model.action { model.app.preferences.saveEffects(appearance, value) }
+                                    }
+                                }
                                 screen=="挖掘专辑" || screen.startsWith("discover:") -> AlbumBrowser(screen,scoped,model,::navigate,{playlistTrack=it})
                                 else -> SettingsPage(appearance,model,screen,coverAccent)
+                            }
                             }
                             }
                             }
@@ -453,9 +624,10 @@ import io.github.lizhongpin167.nightwave.data.*
             }
             }
             }
-            if(expanded) Box(Modifier.align(Alignment.BottomCenter).navigationBarsPadding()) { SnackbarHost(snack) }
+            if(showExpanded) Box(Modifier.align(Alignment.BottomCenter).navigationBarsPadding()) { SnackbarHost(snack) }
         }
         }
+        if (orbit != null) SpotifyDockSheets22(orbit)
         if(profile) ProfileEditor(nickname,avatar,{profile=false}) { name, image ->
             nickname=name;avatar=image
             page.edit { putString("nick",name).putString("avatar",image) }
@@ -618,14 +790,20 @@ private fun SleepTimerDialog(onSelect: (Int) -> Unit, close: () -> Unit) {
                 Box(Modifier.fillMaxSize().then(if (window == null) Modifier else Modifier
                     .graphicsLayer { alpha = if (player.currentState) 1f else progress.value })
                     .background(MaterialTheme.colorScheme.background)) {
-                    if (flow) FlowBackground(cover.orEmpty(),appearance.blur,appearance.brightness,
-                        Modifier.matchParentSize().graphicsLayer {
-                            alpha = appearance.artOpacity * if (timing.decorative)
-                                motionBand(progress.value, .38f, .93f) else 1f
-                        },
-                        appearance.motion && playing,prepared=prepared)
-                    Box(Modifier.matchParentSize().then(window?.mask ?: Modifier)) {
-                        CompositionLocalProvider(LocalPlayerPullGate provides gate) { content(visibility,true,links) }
+                    val plate = if (flow && appearance.liquidNavigation && timing.decorative && appearance.artOpacity > 0f)
+                        remember(appearance.artOpacity, appearance.brightness) {
+                            PlayerLensPlane(appearance.artOpacity * (.48f + .52f * appearance.brightness))
+                        } else null
+                    CompositionLocalProvider(LocalPlayerLens provides plate) {
+                        if (flow) FlowBackground(cover.orEmpty(),appearance.blur,appearance.brightness,
+                            Modifier.matchParentSize().then(plate?.locate ?: Modifier).graphicsLayer {
+                                alpha = appearance.artOpacity * if (timing.decorative)
+                                    motionBand(progress.value, .38f, .93f) else 1f
+                            },
+                            appearance.motion && playing,prepared=prepared)
+                        Box(Modifier.matchParentSize().then(window?.mask ?: Modifier)) {
+                            CompositionLocalProvider(LocalPlayerPullGate provides gate) { content(visibility,true,links) }
+                        }
                     }
                 }
             } else browse.SaveableStateProvider("browser") {

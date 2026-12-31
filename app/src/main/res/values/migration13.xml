@@ -1,0 +1,36 @@
+<resources>
+    <string name="migration_title">Import existing likes</string>
+    <string name="migration_from">Where are you importing from?</string>
+    <string name="migration_to">Where should we add these to Liked Songs?</string>
+    <string name="migration_offline">Signed out</string>
+    <string name="migration_likes">Liked songs</string>
+    <string name="migration_lists">Choose QQ playlist</string>
+    <string name="migration_help">The preview reads the playlist twice and searches the other service by song title and artist. Songs are saved one at a time only after you confirm.</string>
+    <string name="migration_login">Sign in to at least two services, then refresh accounts.</string>
+    <string name="migration_preview">Preview</string>
+    <string name="migration_refresh">Refresh accounts</string>
+    <string name="migration_ready">Ready to save</string>
+    <string name="migration_waiting">Not processed</string>
+    <string name="migration_duplicate">Duplicate — skipped</string>
+    <string name="migration_ambiguous">Uncertain version — skipped</string>
+    <string name="migration_failed">Read or match failed</string>
+    <string name="migration_changed">Source or match changed — skipped</string>
+    <string name="migration_empty">No available songs.</string>
+    <string name="migration_total">Songs read: %1$d</string>
+    <string name="migration_unavailable">Additional unavailable songs skipped: %1$d.</string>
+    <string name="migration_review">The import continues in the background. Progress is saved on this device. Pausing keeps songs already added.</string>
+    <string name="migration_start">Import likes (%1$d)</string>
+    <string name="migration_reset">Choose again</string>
+    <string name="migration_warning">Add up to %1$d songs to Liked Songs on %2$s. Songs already saved or whose versions have changed will be skipped. The import continues in the background if you leave this page. Cancel stops further saves without undoing earlier ones.</string>
+    <string name="migration_partial">Some QQ playlists could not be loaded. Pick a visible playlist or try again later.</string>
+    <string name="migration_reading">Reading…</string>
+    <string name="migration_scanning">Scanning playlist…</string>
+    <string name="migration_scanned">Songs scanned: %1$d</string>
+    <string name="migration_writing">Checking and saving</string>
+    <string name="migration_matching">Matching versions</string>
+    <string name="migration_stopped">Stopped. Submitted saves remain. Check any unconfirmed songs on the destination service.</string>
+    <string name="migration_cancelled">Cancelled.</string>
+    <string name="migration_error">Could not read the library. Check your accounts and connection, then preview again.</string>
+    <string name="migration_finished">Finished. See the results below and check any unconfirmed songs on the destination service.</string>
+    <string name="migration_unconfirmed">One save is unconfirmed. Resuming checks that song without sending it again.</string>
+</resources>

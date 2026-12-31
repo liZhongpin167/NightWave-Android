@@ -5,6 +5,23 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DockFlightTest {
+    @Test fun offCenterTapFliesToTheSameSlotBeforeAndAfterClick() {
+        for (rtl in listOf(false, true)) {
+            for (slot in 0..2) {
+                for (offset in listOf(-39f, 0f, 39f)) {
+                    val x = 55f + (if (rtl) 2 - slot else slot) * 100f + offset
+                    val finger = dockPosition(x, 310f, 5f, 3, rtl)
+                    val down = dockTarget(finger, sliding = false, fallback = 0f)
+                    val up = dockTarget(null, sliding = false, fallback = slot.toFloat())
+                    assertEquals(slot.toFloat(), down, 0f)
+                    assertEquals(down, up, 0f)
+                    assertEquals(finger, dockTarget(finger, sliding = true, fallback = 0f), 0f)
+                }
+            }
+        }
+        assertEquals(.62f, dockTarget(null, sliding = false, fallback = .62f), 0f)
+    }
+
     @Test fun onlyTheTailLagsAndMirrorsWithDirection() {
         val forward = dockTrail(1f, .8f, false)
         assertTrue(forward in 0.1f..0.17f)

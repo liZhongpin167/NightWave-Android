@@ -14,10 +14,19 @@ internal class InterfaceEnglish(private val words: Map<String, String>) {
 
     private val slot = Regex("%([123])")
     private val templates = words.filterKeys { "%1" in it }.entries
-        .sortedByDescending { it.key.length }
+        // A named label ("歌单 · %1 首") must win over a user-name slot ("%1 · %2 首").
+        .sortedWith(compareByDescending<Map.Entry<String, String>> { it.key.substringBefore('%').length }
+            .thenByDescending { it.key.length })
         .map { (source, target) ->
             val parts = slot.split(source)
-            val regex = parts.joinToString("(.+?)") { Regex.escape(it) }.toRegex()
+            val regex = buildString {
+                append(Regex.escape(parts.first()))
+                for (suffix in parts.drop(1)) {
+                    val count = suffix.startsWith(" 首") || suffix.startsWith(" 张") || suffix.startsWith(" 个")
+                    append(if (count) "([0-9]+)" else "(.+?)")
+                    append(Regex.escape(suffix))
+                }
+            }.toRegex()
             Template(parts.first(), regex, target, source in labelTemplates)
         }
     fun render(key: String): String {
@@ -32,7 +41,12 @@ internal class InterfaceEnglish(private val words: Map<String, String>) {
         for ((prefix, pattern, result, translateLabel) in templates) {
             if (!key.startsWith(prefix)) continue
             val match = pattern.matchEntire(key) ?: continue
-            return slot.replace(result) { token ->
+            // Inflect the template before inserting artist, playlist or server names.
+            val text = countNoun.replace(result) { noun ->
+                if (match.groupValues[noun.groupValues[1].toInt()] == "1") noun.value.dropLast(1)
+                else noun.value
+            }
+            return slot.replace(text) { token ->
                 val arg = match.groupValues[token.groupValues[1].toInt()]
                 if (translateLabel) words[arg] ?: arg else arg
             }
@@ -43,6 +57,7 @@ internal class InterfaceEnglish(private val words: Map<String, String>) {
     private fun renderParts(key: String) = key.split(" · ").joinToString(" · ") { render(it) }
 
     companion object {
+        private val countNoun = Regex("""%([123]) (?:tracks|liked songs|songs|albums|playlists|likes|updates|update URLs)\b""")
         private val statusPrefixes = setOf("已连接", "当前音源", "正在索引", "读取完成", "播放队列")
         // Match the source format, not English wording that can change independently.
         private val labelTemplates = setOf("%1 首  ·  %2", "%1 首 · %2", "当前设备 · %1", "打开%1")

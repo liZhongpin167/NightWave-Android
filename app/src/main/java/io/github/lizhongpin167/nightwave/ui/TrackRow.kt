@@ -1,6 +1,9 @@
 @file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 package io.github.lizhongpin167.nightwave.ui
 
+import io.github.lizhongpin167.nightwave.unified.LocalMixedQueue
+import io.github.lizhongpin167.nightwave.unified.unified
+
 import io.github.lizhongpin167.nightwave.R
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
@@ -54,11 +57,19 @@ internal val Track.providerManaged get() = sourceId.startsWith(QQ_PREFIX)
     val touch = LocalTouch.current
     var downloadInQq by remember(track.id) { mutableStateOf(false) }
     var menu by remember(track.id) { mutableStateOf(false) };var info by remember(track.id) {mutableStateOf(false)}
-    var askOrder by remember(track.id) { mutableStateOf(false) }
+    val playing = LocalRowPlayback.current
+    var askOrder by remember(track.id) { mutableStateOf<Int?>(null) }
+    val mixed = LocalMixedQueue.current
     val requestNext = {
         val state = model.state.value
-        if (state.shuffle || state.repeat == androidx.media3.common.Player.REPEAT_MODE_ONE) askOrder = true
-        else model.playNext(track)
+        val repeatOne = state.repeat == androidx.media3.common.Player.REPEAT_MODE_ONE
+        when {
+            managed && mixed != null -> mixed.insertNative(track.unified(track.sourceId))
+            state.shuffle && repeatOne -> askOrder = R.string.queue_order_confirm
+            state.shuffle -> askOrder = R.string.queue_disable_shuffle
+            repeatOne -> askOrder = R.string.queue_disable_repeat
+            else -> model.playNext(track)
+        }
     }
     val shape = RoundedCornerShape(18.dp)
     QueueSwipe(managed && swipeNext, remove = null, next = requestNext, leftNextId = track.id) {
@@ -86,7 +97,6 @@ internal val Track.providerManaged get() = sourceId.startsWith(QQ_PREFIX)
                 }
             }
         }
-        val playing=LocalRowPlayback.current
         if(playing.id==track.id && playing.standbyLabel==null)
             PlayingMark(playing.playing,MaterialTheme.colorScheme.primary)
         Box {
@@ -127,46 +137,73 @@ internal val Track.providerManaged get() = sourceId.startsWith(QQ_PREFIX)
         }
     }
     }
-    if (askOrder) VoyageDialog({ askOrder = false }, { Text(word(R.string.queue_play_next)) },
-        { Text(word(R.string.queue_order_confirm)) },
-        { WaveTextButton({ askOrder = false; model.playNext(track, sequential = true) }) { Text(word(R.string.queue_confirm)) } },
-        { WaveTextButton({ askOrder = false }) { Text(word(R.string.cancel)) } })
+    askOrder?.let { prompt ->
+        VoyageDialog({ askOrder = null }, { Text(word(R.string.queue_play_next)) },
+            { Text(word(prompt)) },
+            { WaveTextButton({ askOrder = null; model.playNext(track, sequential = true) }) { Text(word(R.string.queue_confirm)) } },
+            { WaveTextButton({ askOrder = null }) { Text(word(R.string.cancel)) } })
+    }
     if (downloadInQq) QqDownloadDialog(track) { downloadInQq = false }
     if(info)SongInfo(track,source,model){info=false}
 }
 
 @Composable private fun SongInfo(track: Track, source: Source?, model: PlayerModel, close: ()->Unit) {
     val managed = track.providerManaged
+    val local = !managed && !track.cloud && source?.kind == SourceKind.LOCAL.name
+    val probe = local && track.needsLocalInfo(source)
+    val details = key(track.id, track.path, track.modified, track.size, probe) {
+        if (probe) produceState<AudioInfo?>(null) {
+            value = model.app.readLocalInfo(track, source)
+        }.value else null
+    }
+    val audio = AudioInfo(track.bitrate, track.sampleRate, track.duration, track.size)
+        .merge(details ?: AudioInfo())
     val cachedBytes by produceState(0L, track.id, track.size, track.modified) {
-        if (managed) return@produceState
+        if (managed || local) return@produceState
         value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             runCatching { model.app.cachedTrackBytes(track) }
                 .getOrDefault(0L)
         }
     }
-    WaveSheet(close=close) {
+    WaveSheet(close = close, frost = true, reading = true) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal=24.dp,vertical=12.dp),verticalArrangement=Arrangement.spacedBy(14.dp)) {
             Text(word(R.string.song_metadata),fontSize=24.sp,fontWeight=FontWeight.Bold)
             fun size(bytes: Long) = if(bytes>0) "%.2f MB".format(bytes/1048576.0) else "尚未读取"
+            val missing = when {
+                !local -> "尚未读取"
+                probe && details == null -> word(R.string.reading)
+                else -> word(R.string.audio_info_unavailable)
+            }
             val rows = if (managed) listOf("歌曲" to track.title, "歌手" to track.artist, "专辑" to track.album,
                 "歌曲来源" to word(R.string.qq_title), "时长" to clock(track.duration))
                 .filterNot { it.second.isBlank() }
             else listOf("歌曲" to track.title,"歌手" to track.artist,"专辑" to track.album,
                 "歌曲来源" to if(track.cloud) track.metadataKey else (source?.name?:"来源已移除"),
                 "本机音频" to when {
+                    local -> word(R.string.audio_on_device)
                     track.downloadPath.isNotBlank() -> "已下载"
                     cachedBytes > 0 && track.size > 0 && cachedBytes >= track.size -> "已缓存整首"
                     cachedBytes > 0 -> "已缓存 ${size(cachedBytes)}"
-                    source?.kind == "LOCAL" -> "手机文件"
-                    else -> "播放时连接来源"
+                    else -> word(R.string.audio_streamed)
                 },"连接类型" to (source?.kind?:"未知"),
                 "文件名" to if(track.cloud) "在线音乐" else track.fileName.ifBlank {track.path.substringAfterLast('/')},"格式" to track.format.ifBlank {"尚未读取"},
-                "时长" to clock(track.duration),"文件大小" to size(track.size),
-                "码率" to if(track.bitrate>0) "${track.bitrate/1000} kbps" else "尚未读取",
-                "采样率" to if(track.sampleRate>0) "${track.sampleRate} Hz" else "尚未读取",
-                "离线副本" to if(track.downloadPath.isNotBlank()) "已保存在手机" else "未下载")
+                "时长" to if (local && audio.durationMs <= 0) missing else clock(audio.durationMs),
+                "文件大小" to if (local && audio.bytes <= 0) missing else size(audio.bytes),
+                "码率" to if (local && probe && details == null && audio.bitrate <= 0) missing
+                    else if (local) audio.bitrateLabel() ?: missing
+                    else if (track.bitrate > 0) "${track.bitrate / 1000} kbps" else missing,
+                "采样率" to if (audio.sampleRate > 0) "${audio.sampleRate} Hz" else missing
+            ) + if (local) emptyList() else listOf("离线副本" to if(track.downloadPath.isNotBlank()) "已保存在手机" else "未下载")
             rows.forEach {(name,value)->Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(18.dp)) {
-                Text(displayLabel(name),Modifier.width(80.dp),fontSize=13.sp,color=MaterialTheme.colorScheme.onBackground.copy(alpha=.55f))
+                val label = when (name) {
+                    "歌曲" -> word(R.string.metadata_title)
+                    "歌手" -> word(R.string.qq_disc_artist)
+                    "专辑" -> word(R.string.qq_disc_album)
+                    "本机音频" -> word(R.string.local_availability)
+                    else -> displayLabel(name)
+                }
+                Text(label, Modifier.width(80.dp), fontSize = 13.sp,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = .75f))
                 Text(if(name in setOf("本机音频","离线副本","连接类型","文件大小","码率","采样率","格式") || (name=="文件名" && track.cloud) || (name=="歌曲来源" && source==null && !track.cloud && !managed)) displayLabel(value) else value,Modifier.weight(1f),fontSize=13.sp)
             }}
             WaveTextButton(onClick=close,modifier=Modifier.fillMaxWidth().padding(bottom=18.dp)){Text(word(R.string.close_action))}

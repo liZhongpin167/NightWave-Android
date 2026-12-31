@@ -1,5 +1,7 @@
 package io.github.lizhongpin167.nightwave.orbit
 
+import io.github.lizhongpin167.nightwave.sync.recording
+import io.github.lizhongpin167.nightwave.sync.Platform as LikePlatform
 import androidx.core.content.edit
 import android.content.Intent
 import androidx.core.net.toUri
@@ -11,6 +13,7 @@ import androidx.activity.ComponentActivity
 import androidx.compose.runtime.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.sync.withLock
 import androidx.lifecycle.Lifecycle
 import io.github.lizhongpin167.nightwave.NightWaveApp
 import io.github.lizhongpin167.nightwave.ui.Block
@@ -19,6 +22,8 @@ import io.github.lizhongpin167.nightwave.ui.PlayerPort
 import io.github.lizhongpin167.nightwave.ui.Playing
 import io.github.lizhongpin167.nightwave.ui.QueueOwner
 import io.github.lizhongpin167.nightwave.ui.PlaybackDevice
+import io.github.lizhongpin167.nightwave.unified.UnifiedSpotifyTurn
+import io.github.lizhongpin167.nightwave.unified.UnifiedStatus
 import kotlin.coroutines.cancellation.CancellationException
 
 private const val WAITING_FOR_PLAYER = "暂未收到设备的播放状态，请检查播放设备"
@@ -29,7 +34,8 @@ internal class OrbitController(val activity:ComponentActivity, private val resta
     private val listeningOwner = Any()
     override val position = MutableStateFlow(0L)
     override val state = MutableStateFlow(Playing())
-    override val actions = PlayerActions(source = "Spotify", devices = ::showDevices, remoteQueue = ::showConnectQueue,
+    override val actions = PlayerActions(source = "Spotify", lyrics = true,
+        devices = ::showDevices, remoteQueue = ::showConnectQueue,
         origin = { item ->
             val from = track?.takeIf { it.row.uri==item.id }?.let { sourceRow(it.context,it.row,lists?.rows.orEmpty()) }
             from?.let { source ->
@@ -114,9 +120,17 @@ internal class OrbitController(val activity:ComponentActivity, private val resta
         }
     }
     private val scope=MainScope()
+    private val syncLikes get() = (activity.application as NightWaveApp).likeSync
     private val playbackHandoff get() = (activity.application as NightWaveApp).playbackHandoff
     private var unbindPlayback: (() -> Unit)? = null
     internal var browsing by mutableStateOf(false)
+    internal var unifiedTurn by mutableStateOf<UnifiedSpotifyTurn?>(null)
+        private set
+    internal var dockVisible by mutableStateOf(false)
+    private val watchingPlayer get() = browsing || dockVisible || unifiedTurn?.active == true
+    private val confirmingRemote get() = unifiedTurn?.let {
+        it.needsConnectConfirmation(local, track) && vault.enabled && it.owner == vault.libraryKey
+    } == true
     internal val keepRenderer get() = local && (track != null || confirmation?.isActive == true)
     private val visible get()=activity.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)
     private val consent by lazy { activity.getSharedPreferences("spotify_media",android.content.Context.MODE_PRIVATE) }
@@ -176,7 +190,7 @@ internal class OrbitController(val activity:ComponentActivity, private val resta
     private fun pollView(): PollView = when {
         track == null -> PollView.EMPTY
         track?.playing != true -> PollView.PAUSED
-        expanded -> PollView.PLAYER
+        expanded || unifiedTurn?.active == true -> PollView.PLAYER
         searching || detail != null || librarySection || trail.current != null -> PollView.BROWSE
         tab == 2 -> PollView.SETTINGS
         tab == 1 -> PollView.BROWSE
@@ -186,11 +200,13 @@ internal class OrbitController(val activity:ComponentActivity, private val resta
         if (playerBusy || devicesBusy) snapshotFlow { !playerBusy && !devicesBusy }.first { it }
     }
     private var lastState=0L
+    internal val unifiedSampleAge get() = SystemClock.elapsedRealtime() - lastState
     internal var client by mutableStateOf("")
         private set
     internal var hasGrant by mutableStateOf(false)
         private set
     internal val enabled get() = vault.enabled
+    internal fun mixedOwner(): String? = if (vault.enabled && session != null) vault.libraryKey else null
     internal val canStopProvider get() = !accountBusy && !pending && !(local && track?.playing==true)
 
     internal val canConfigure get() = !connected && !accountBusy && !pending && !hasGrant
@@ -285,6 +301,23 @@ internal class OrbitController(val activity:ComponentActivity, private val resta
     private val service get()=Intent(activity,PlaybackService::class.java)
 
     fun connect(){
+        scope.launch {
+            syncLikes.api.spotifyChanged.collect { (key, row, liked) ->
+                if (key == vault.libraryKey && session != null) {
+                    val uri = row.uri ?: return@collect
+                    changes++
+                    if (liked == null) {
+                        membership.remove(uri)
+                        checkedAt.remove(uri)
+                        savedIndex = saved?.let { SavedIndex(it, 0L) }
+                    } else {
+                        rememberMembership(uri, liked)
+                        publishSaved(saved?.withSaved(row, liked), savedIndex?.time ?: System.currentTimeMillis())
+                    }
+                    withContext(Dispatchers.IO) { vault.cache.invalidate("saved", key) }
+                }
+            }
+        }
         unbindPlayback = playbackHandoff.bindSpotify {
             if (local && track?.playing == true) {
                 // A late start may be a different song than the pause already in flight.
@@ -300,6 +333,8 @@ internal class OrbitController(val activity:ComponentActivity, private val resta
     }
     fun release(){unbindPlayback?.invoke();unbindPlayback=null;scope.cancel();detach()}
     private fun detach(){
+        unifiedTurn?.cancel(UnifiedStatus.REPLACED)
+        unifiedTurn = null
         TodayListening.get(activity).stop(listeningOwner)
         originDetails=null;accountId=null;connectInfo=null;connectSong=null;filterLibrary=false;albumLoading=false;albumOffset=0;moreAlbums=false
         pendingPause.clear()
@@ -320,6 +355,7 @@ internal class OrbitController(val activity:ComponentActivity, private val resta
         detach()
         setMediaConsent(false)
         session?.close()?:vault.clear()
+        syncLikes.clear(LikePlatform.SPOTIFY)
         hasGrant=false
         permissions=emptySet();membership.clear();checkedAt.clear();detailSource=null;detailArt=null;moreSong=null;moreSongOrigin=null;askSaving=false;libraryTab=CollectionTab.LISTS
         personal=false;artistPeriod=Period.SHORT;artistCache.clear();feeds.clear();fetched.clear();feedError="";sections=emptySet();request=null;pending=false
@@ -497,11 +533,34 @@ internal class OrbitController(val activity:ComponentActivity, private val resta
             if("playlist-modify-public" !in permissions){login(setOf("playlist-modify-public"));return}
         } else if(SAVE_SCOPE !in permissions){ askSaving=true;return }
         if(busy || saving!=null || loading.isNotEmpty()) { status="正在更新，请稍后再试";return }
+        val tap = syncLikes.capture(LikePlatform.SPOTIFY)
         work(Lane.SAVE) { s ->
             saving=uri
             changes++
             try {
-                val actual=withContext(Dispatchers.IO) {syncSaved(uri,keep){path,verb->s.call(path,verb)}}
+                val originKey = vault.libraryKey
+                var submitted = false
+                var acknowledged = false
+                val actual = syncLikes.lanes.getValue(LikePlatform.SPOTIFY).withLock {
+                    if (session !== s || originKey == null || originKey != vault.libraryKey) return@work
+                    if (keep && uri.kind() == "track") {
+                        syncLikes.beforeSave(LikePlatform.SPOTIFY, originKey, uri, row.recording())
+                        if (session !== s || originKey != vault.libraryKey) return@work
+                    }
+                    withContext(Dispatchers.IO) {
+                        syncSaved(uri, keep) { path, verb ->
+                            check(originKey == vault.libraryKey)
+                            if (verb == "PUT" || verb == "DELETE") submitted = true
+                            s.call(path, verb).also { if (verb == "PUT") acknowledged = true }
+                        }
+                    }
+                }
+                if (session !== s || originKey != vault.libraryKey) return@work
+                if (actual == keep && submitted && uri.kind() == "track") {
+                    if (keep) syncLikes.added(LikePlatform.SPOTIFY, originKey, row.recording(), uri,
+                        reversible = acknowledged, tap = tap)
+                    else syncLikes.removed(LikePlatform.SPOTIFY, originKey, row.recording(), uri, tap = tap)
+                }
                 rememberMembership(uri,actual)
                 if(playlist){
                     refreshLists()
@@ -728,7 +787,7 @@ internal class OrbitController(val activity:ComponentActivity, private val resta
             try {
                 val s=withContext(Dispatchers.IO){get()}
                 check(s.auth.web && s.auth.streaming)
-                session=s;permissions=s.auth.scopes.split(" ").toSet();personal=s.auth.personal;lastLocalTrack=vault.lastLocalTrack
+                session=s;vault.libraryKey?.let { syncLikes.api.attach(it,s) };permissions=s.auth.scopes.split(" ").toSet();personal=s.auth.personal;lastLocalTrack=vault.lastLocalTrack
                 accountState=SpotifyAccountState.CONNECTED;status=""
                 val job=SupervisorJob(scope.coroutineContext.job)
                 owner=job
@@ -752,7 +811,7 @@ internal class OrbitController(val activity:ComponentActivity, private val resta
     private suspend fun observePlayback(s: Session) = coroutineScope {
         launch {
             combine(activity.lifecycle.currentStateFlow, snapshotFlow {
-                if (local) track?.playing?.let { it to browsing } else null
+                if (local) track?.playing?.let { it to watchingPlayer } else null
             }) { lifecycle, sample ->
                 sample?.let { (playing, shown) -> samplePeriod(true, shown && lifecycle.isAtLeast(Lifecycle.State.STARTED), playing) }
             }.distinctUntilChanged().collectLatest { period ->
@@ -764,26 +823,34 @@ internal class OrbitController(val activity:ComponentActivity, private val resta
             }
         }
         combine(activity.lifecycle.currentStateFlow, snapshotFlow {
-            browsing && connected && (!local || track?.playing != true)
-        }) { lifecycle, idle -> idle && lifecycle.isAtLeast(Lifecycle.State.STARTED) }
-            .distinctUntilChanged().collectLatest { observe ->
-                if (!observe) return@collectLatest
+            val idle = watchingPlayer && connected && (!local || track?.playing != true)
+            idle to (idle && confirmingRemote)
+        }) { lifecycle, (eligible, remote) ->
+            when {
+                !eligible -> null
+                lifecycle.isAtLeast(Lifecycle.State.STARTED) -> false
+                remote && lifecycle.isAtLeast(Lifecycle.State.CREATED) -> true
+                else -> null
+            }
+        }.distinctUntilChanged().collectLatest { background ->
+                if (background == null) return@collectLatest
                 var failures = 0
                 // On returning to the foreground, recheck Connect without waiting a full idle period.
                 var resumed = true
                 while (isActive) {
+                    if (background && !confirmingRemote) return@collectLatest
                     val view = pollView()
                     val end = latest?.takeIf { it.playing && it.row.duration > 0 }?.let {
                         lastState + (it.row.duration - it.pos).coerceAtLeast(0)
                     }
                     val now = SystemClock.elapsedRealtime()
                     val wait = if (resumed || failures != 0) lastRemote + 4200 - now
-                        else nextPoll(view,lastRemote,now,end)
+                        else nextPoll(if (background) PollView.HOME else view,lastRemote,now,end)
                     if (wait > 0) {
                         withTimeoutOrNull(wait) { snapshotFlow { pollView() }.first { it != view } }
                         continue
                     }
-                    if (playerBusy || deviceSheet || devicesBusy) { delay(1200); continue }
+                    if (playerBusy || (!background && deviceSheet) || devicesBusy) { delay(1200); continue }
                     resumed = false
                     lastRemote = SystemClock.elapsedRealtime()
                     val observed = latest
@@ -813,6 +880,8 @@ internal class OrbitController(val activity:ComponentActivity, private val resta
         val item = active?.let { now(data) }?.takeIf { !it.row.uri.isNullOrBlank() }
         if (item == null) {
             if (!local && track != null) {
+                if (data.obj("device") != null && active?.id != track?.phone)
+                    unifiedTurn?.cancel(UnifiedStatus.REPLACED)
                 output = mine.takeIf { it.isNotBlank() }?.let { Output(it, deviceName, "Computer", false) }
                 update(null)
             }
@@ -850,12 +919,19 @@ internal class OrbitController(val activity:ComponentActivity, private val resta
             else -> false
         }
         if (!allowed) return
+        unifiedTurn?.controlIntent(op)
         if (op == "pause") pauseGeneration++
         val generation = pauseGeneration
+        val mixed = unifiedTurn?.takeIf { it.matches(target) && (it.active || it.cancelled && op == "pause") }
         work(if (op == "pause") Lane.PAUSE else Lane.PLAYBACK) { s ->
             val transport = Transport(s, target.phone, preview = true)
             try {
-                withContext(Dispatchers.IO) { transport.command(op,uri,ms) { _, _ -> } }
+                withContext(Dispatchers.IO) {
+                    transport.command(op,uri,ms, beforeWrite = mixed?.let { turn -> {
+                        if (!vault.enabled || vault.libraryKey != turn.owner ||
+                            !turn.matches(transport.lastRead?.let(::now))) throw Moved()
+                    } }) { _, _ -> }
+                }
             } finally {
                 if (session === s && latest === target && connected && (op == "pause" || generation == pauseGeneration)) {
                     transport.lastRead?.let(::acceptConnect)
@@ -895,7 +971,11 @@ internal class OrbitController(val activity:ComponentActivity, private val resta
             if(info.startsWith("W") || info.contains("失败") || info.contains("阻止"))status=info
         }
         sdk=player
-        LocalMedia.dispatch={op,ms->stage("media $op");if(local)control(op,ms)}
+        LocalMedia.dispatch={ op,ms ->
+            stage("media $op")
+            if (local && !io.github.lizhongpin167.nightwave.unified.routeMixedSpotify(this@OrbitController, op))
+                control(op,ms)
+        }
         try{player.start()}catch(_:Exception){engine="WebView 未启动"}
     }
     internal fun reconnect(){
@@ -928,6 +1008,10 @@ internal class OrbitController(val activity:ComponentActivity, private val resta
             queue = confirmed.observe(null, n)
         }
         else if (queue.rows.isNotEmpty()) queue = queue.observe(previous, n)
+        unifiedTurn?.takeIf { it.active }?.let {
+            it.observe(previous, previous?.let(::estimate) ?: 0L, n)
+            it.protectTail(scope, this, n)
+        }
         lastState = SystemClock.elapsedRealtime()
         latest = n
         position.value = n?.pos?.toLong() ?: 0L
@@ -1102,9 +1186,13 @@ internal class OrbitController(val activity:ComponentActivity, private val resta
         CoroutineScope((owner?:return)+Dispatchers.Main.immediate).launch {
             loading="正在读取曲库"
             try {
+                val serial = changes
+                val libraryOwner = vault.libraryKey ?: return@launch
+                fun stale() = s !== session || vault.libraryKey != libraryOwner || serial != changes
                 // Read both snapshots before doing any I/O against Spotify.
                 val pinned=if(automatic) readCached("lists") else null
                 val liked=if(automatic) readCached("saved") else null
+                if (stale()) return@launch
                 pinned?.let { lists=it.shelf;listsChecked=it.time }
                 liked?.let {
                     savedFull=it.lastFull.takeIf { stamp -> stamp>0 } ?: it.time
@@ -1116,18 +1204,24 @@ internal class OrbitController(val activity:ComponentActivity, private val resta
                     if (cached?.fresh(now)==true && (name!="saved" || now-savedFull in 0 until FULL_SYNC_MS)) continue
                     try {
                         val next=readLibrary(s,name,cached)
+                        if (stale()) return@launch
                         if(name=="lists") {
                             lists=next
                             listsChecked=System.currentTimeMillis()
-                        } else saved=next
+                        } else {
+                            saved=next
+                            membership.clear()
+                            checkedAt.clear()
+                        }
                         storeShelf(name,next)
+                        if (stale()) return@launch
                     } catch(e:java.io.IOException) {
+                        if (stale()) return@launch
                         if(e is Expired) throw e
                         if(failure==null || e is HttpError && e.status==429) failure=e
                     }
                 }
                 if (failure!=null) throw failure
-                membership.clear();checkedAt.clear()
                 if(!automatic)status="曲库已更新"
             }catch(e:Exception){
                 if(e is CancellationException)throw e
@@ -1196,11 +1290,84 @@ internal class OrbitController(val activity:ComponentActivity, private val resta
         sendStart(if (orderMode == Order.RANDOM) proposal.shuffled() else proposal, orderMode = orderMode)
     }
 
+    internal suspend fun awaitUnifiedStart() {
+        yieldToPlayer()
+        // A previous occurrence of this URI may have just signalled SDK pause
+        // while the delayed Connect verification is still on its way.
+        pauseCheck?.cancelAndJoin()
+        pendingPause.clear()
+    }
+
+    internal suspend fun discoverUnifiedOutput() {
+        // The provider can be mounted without opening its library. Discover an active
+        // Connect renderer, but never override a newly connected local SDK or transfer.
+        if (output != null || playerBusy) return
+        val live = try {
+            playlistTask { it.call("/me/player") }
+        } catch (e: java.io.IOException) {
+            if (e is Expired) throw e
+            // A Connect read can fail while the SDK is still connecting locally.
+            return
+        }
+        if (output == null && !playerBusy && connected) acceptConnect(live)
+    }
+
+    internal fun startUnified(item: Row, turn: UnifiedSpotifyTurn) {
+        if (!ready || output?.id != turn.device || item.uri != turn.uri || !connected) {
+            turn.cancel(UnifiedStatus.FAILED)
+            return
+        }
+        sendStart(OrbitQueue(listOf(item)), mixed = turn)
+    }
+
+    internal fun abortUnified(turn: UnifiedSpotifyTurn) {
+        val started = turn.status == UnifiedStatus.PLAYING
+        val replaced = turn.status == UnifiedStatus.REPLACED
+        turn.cancel(UnifiedStatus.FAILED)
+        if (unifiedTurn !== turn || replaced) return
+        if (local && mine == turn.device) playbackHandoff.supersedeSpotify()
+        if (started && turn.matches(track) && track?.playing == true) {
+            toggle()
+        } else if (!local && turn.attempted) {
+            // No local handoff callback exists for a lost Connect response. Probe
+            // only this abandoned occurrence. A later selection cancels ownership.
+            val s = session ?: return
+            val generation = pauseGeneration
+            fun current() = session === s && unifiedTurn === turn && !local && output?.id == turn.device &&
+                generation == pauseGeneration && vault.enabled && vault.libraryKey == turn.owner
+            scope.launch {
+                for (wait in listOf(900L, 3_500L)) {
+                    delay(wait)
+                    if (!current()) return@launch
+                    try {
+                        val live = withContext(Dispatchers.IO) { s.call("/me/player") }
+                        if (!current()) return@launch
+                        val item = now(live)
+                        if (turn.matches(item) && item?.playing == true &&
+                            remoteAllowed(live, turn.device, "pause")) {
+                            acceptConnect(live)
+                            controlRemote("pause")
+                            return@launch
+                        }
+                    } catch (e: Exception) {
+                        if (e is CancellationException) throw e
+                        if (!retryable(e)) return@launch
+                    }
+                }
+            }
+        }
+    }
+
     // A proposed order is not the live queue until the renderer confirms the requested item.
-    private fun sendStart(proposal: OrbitQueue, guard: String? = null, orderMode: Order? = null, source:SourceStart? = null) {
+    private fun sendStart(proposal: OrbitQueue, guard: String? = null, orderMode: Order? = null,
+                          source:SourceStart? = null, mixed: UnifiedSpotifyTurn? = null) {
         val dest = output ?: return
         val home = local
         val uri = source?.track ?: proposal.ids.getOrNull(proposal.index) ?: return
+        pauseCheck?.cancel()
+        pendingPause.clear()
+        unifiedTurn?.cancel(UnifiedStatus.REPLACED)
+        unifiedTurn = mixed
         val loop = (orderMode?.repeat ?: track?.repeat) == "context"
         val expected = guard ?: track?.row?.uri?.takeIf { !home || it == uri }
         val generation = pauseGeneration
@@ -1208,8 +1375,22 @@ internal class OrbitController(val activity:ComponentActivity, private val resta
             if (home) ensureService()
             val receipt = StartReceipt(dest.id,uri,source,latest)
             val transport = Transport(s, dest.id, home, engineName=deviceName)
-            val result = withContext(Dispatchers.IO) {
-                transport.command("start", uri, queue = proposal.window(loop), guard = expected, source=source) { _, _ -> }
+            val result = try {
+                withContext(Dispatchers.IO) {
+                    transport.command("start", uri, queue = proposal.window(loop), guard = expected, source=source,
+                        beforeWrite = mixed?.let { turn -> {
+                            if (!vault.enabled || vault.libraryKey != turn.owner) throw Expired()
+                            turn.beforeWrite()
+                        } }) { _, _ -> }
+                }
+            } catch (e: Exception) {
+                if (mixed != null && !mixed.cancelled && retryable(e) && home && receipt.accepts(latest) &&
+                    session === s && local && generation == pauseGeneration) {
+                    update(latest, confirmed = proposal)
+                    mixed.accept(latest)
+                    mixed.protectTail(scope, this@OrbitController, latest)
+                } else mixed?.cancel(UnifiedStatus.FAILED)
+                throw e
             }
             fun valid() = session === s && output?.id == dest.id && local == home && generation == pauseGeneration
             fun sdkMatch() = if (home) latest?.takeIf(receipt::accepts) else null
@@ -1217,8 +1398,18 @@ internal class OrbitController(val activity:ComponentActivity, private val resta
                 pendingOrder = null
                 if (home) update(item, confirmed = proposal.takeIf { source==null })
                 else data?.let(::acceptConnect)
+                if (mixed != null && unifiedTurn === mixed) {
+                    if (mixed.cancelled && mixed.matches(latest) && latest?.playing == true) toggle()
+                    else {
+                        mixed.accept(latest)
+                        mixed.protectTail(scope, this@OrbitController, latest)
+                    }
+                }
             }
-            if (!valid()) return@work
+            if (!valid()) {
+                mixed?.cancel(UnifiedStatus.REPLACED)
+                return@work
+            }
             val immediate = sdkMatch() ?: result?.takeIf(receipt::accepts)
             if (immediate != null) {
                 commit(immediate,transport.lastRead)
@@ -1260,7 +1451,10 @@ internal class OrbitController(val activity:ComponentActivity, private val resta
                 }
             }
             confirmation = observer
-            observer.invokeOnCompletion { if (confirmation === observer) confirmation = null }
+            observer.invokeOnCompletion {
+                if (confirmation === observer) confirmation = null
+                if (mixed?.status == UnifiedStatus.STARTING) mixed.cancel(UnifiedStatus.FAILED)
+            }
         }
     }
 
@@ -1294,7 +1488,9 @@ internal class OrbitController(val activity:ComponentActivity, private val resta
             try{
                 val job=currentCoroutineContext().job
                 val n=withContext(Dispatchers.IO){
-                    Transport(s,id,true).command("pause",uri){step,_ -> job.ensureActive();stage("pause $step")}
+                    Transport(s,id,true).command("pause",uri, beforeWrite = { job.ensureActive() }) {
+                        step,_ -> job.ensureActive();stage("pause $step")
+                    }
                 }
                 stage("pause matched="+(n?.matches(id,uri)==true)+" playing="+n?.playing)
             }catch(e:Exception){
@@ -1381,6 +1577,7 @@ internal class OrbitController(val activity:ComponentActivity, private val resta
     }
     internal fun control(op:String,ms:Int=0){
         cancelConfirmation()
+        unifiedTurn?.controlIntent(op)
         stage("control $op local=$local")
         if(local && op=="pause"){
             playbackHandoff.supersedeSpotify()

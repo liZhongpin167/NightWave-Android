@@ -43,6 +43,9 @@ private val tiltSaver = androidx.compose.runtime.saveable.listSaver<CoverTilt, F
 internal fun rememberCoverTilt(motion: Boolean) =
     androidx.compose.runtime.saveable.rememberSaveable(motion, saver = tiltSaver) { CoverTilt() }
 
+internal fun artworkHint(action: String) =
+    "Album cover. Tap to " + action.replaceFirstChar { it.lowercaseChar() } + "."
+
 /** The hit area stays fixed while the artwork layer follows the active finger. */
 @Composable
 internal fun InteractiveArtwork(
@@ -95,8 +98,7 @@ internal fun InteractiveArtwork(
     val english = language().current == Language.EN
     val actionText = if (pinned == null) displayLabel(actionLabel)
         else if (english) "Reset tilt" else "回正封面"
-    val description = if (english && pinned != null) "Album art, tap to reset tilt"
-        else displayLabel("专辑封面，点击$actionText")
+    val description = if (english) artworkHint(actionText) else "专辑封面，点击$actionText"
     Box(modifier
         .semantics {
             contentDescription = description

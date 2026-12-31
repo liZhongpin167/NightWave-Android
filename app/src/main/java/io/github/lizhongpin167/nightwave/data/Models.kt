@@ -98,6 +98,7 @@ internal val Source.fnNas get() = kind == SourceKind.FNMUSIC.name && serviceSour
 data class Pending(@PrimaryKey(autoGenerate = true) val id: Long = 0, val sourceId: String, val payload: String)
 
 data class ListeningCoverRow(val id: String, val sourceId: String, val cover: String)
+data class LyricVersion(val id: String, val title: String, val artist: String, val album: String, val duration: Long)
 data class RadioCandidate(val id: String, val sourceId: String, val offline: Boolean)
 data class LibraryVersion(val id: String, val title: String, val artist: String, val duration: Long, val offline: Boolean)
 
@@ -146,6 +147,15 @@ interface LibraryDao {
     @Query("SELECT id, sourceId, cover FROM tracks WHERE title IN (:titles) AND cover != ''")
     suspend fun listeningCovers(titles: List<String>): List<ListeningCoverRow>
     @Query("SELECT * FROM tracks WHERE id=:id") suspend fun track(id: String): Track?
+    // Only indexed local files, never another provider's private rows. Don't read a whole
+    // library of large lyric blobs to match a single song.
+    @Query("""SELECT id,title,artist,album,duration FROM tracks WHERE
+        sourceId IN (SELECT id FROM sources WHERE kind='LOCAL') AND title = :title COLLATE NOCASE
+        AND duration BETWEEN :duration - 8000 AND :duration + 8000 AND lyrics != '' LIMIT 33""")
+    suspend fun lyricVersions(title: String, duration: Long): List<LyricVersion>
+    @Query("""SELECT lyrics FROM tracks WHERE id=:id AND title=:title AND artist=:artist
+        AND album=:album AND duration=:duration AND sourceId IN (SELECT id FROM sources WHERE kind='LOCAL')""")
+    suspend fun localLyric(id: String, title: String, artist: String, album: String, duration: Long): String?
     // Keep the Unicode case-insensitive match in Kotlin. Don't load the whole library's lyrics/art for a retry.
     @Query("""SELECT t.id, t.title, t.artist, t.duration,
         (t.downloadPath != '' OR s.kind = 'LOCAL') AS offline
@@ -169,6 +179,17 @@ interface LibraryDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE) suspend fun insertCloud(rows:List<Track>)
     @Upsert suspend fun saveTrack(track: Track)
     @Upsert suspend fun saveTracks(tracks: List<Track>)
+    @Transaction
+    suspend fun mergeLocalTrack(incoming: Track) {
+        saveTrack(MetadataCache.merge(incoming, track(incoming.id)))
+    }
+    @Transaction
+    suspend fun saveVerifiedTag(expected: Track, tag: String, size: Long, modified: Long): Boolean {
+        val updated = MetadataCache.afterTagWrite(expected, track(expected.id), tag, size, modified)
+            ?: return false
+        saveTrack(updated)
+        return true
+    }
     @Transaction
     suspend fun mergeRemoteTracks(tracks: List<Track>) {
         val existing = tracksByIds(tracks.map(Track::id)).associateBy(Track::id)

@@ -6,14 +6,17 @@ import io.github.lizhongpin167.nightwave.BuildConfig
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import io.github.lizhongpin167.nightwave.NightWaveApp
 import io.github.lizhongpin167.nightwave.data.Appearance
 import io.github.lizhongpin167.nightwave.data.Track
 import io.github.lizhongpin167.nightwave.ui.*
@@ -33,6 +36,8 @@ internal fun AppleLibrary(appearance: Appearance, host: ComponentActivity) {
     var rows by remember { mutableStateOf(emptyList<Track>()) }
     var next by remember { mutableStateOf<Int?>(null) }
     var expanded by remember { mutableStateOf(false) }
+    var effects by rememberSaveable { mutableStateOf(false) }
+    val listState = rememberLazyListState()
     val state by port.state.collectAsState()
     val track = state.metadata
     val art = track?.cover.orEmpty()
@@ -121,54 +126,62 @@ internal fun AppleLibrary(appearance: Appearance, host: ComponentActivity) {
             } else if (!full) LibrarySurface(art, appearance, library) {
                 Column(Modifier.fillMaxSize().safeDrawingPadding()) {
                     Row(Modifier.fillMaxWidth().then(links.header).padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text("Apple Music", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
-                        WaveTextButton(picker) { Text(displayLabel("音源管理")) }
+                        if (effects) PlayerButton(WaveIcons.Back, "返回", appearance.motion, { effects = false })
+                        Text(if (effects) displayLabel(SOUND_ROUTE) else "Apple Music", Modifier.weight(1f),
+                            style = MaterialTheme.typography.titleLarge)
+                        if (!effects) WaveTextButton(picker) { Text(displayLabel("音源管理")) }
                     }
                     web?.let { player ->
                         key(player) {
                             AndroidView(factory = { player.root },
-                                modifier = if (session == null) Modifier.fillMaxWidth().height(64.dp)
+                                modifier = if (session == null && !effects) Modifier.fillMaxWidth().height(64.dp)
                                 else Modifier.size(1.dp))
                         }
                     }
-                    LazyColumn(Modifier.weight(1f).padding(horizontal = 18.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        item { Panel { EffectsEntry() } }
-                        if (error.isNotEmpty()) item { Text(displayLabel(error)) }
-                        if (state.error.isNotEmpty()) item { Text(displayLabel(state.error)) }
-                        val connected = session
-                        if (connected == null) item {
-                            Text(displayLabel("授权后，在夜航收听您 Apple Music 资料库里的歌曲。"))
-                            Spacer(Modifier.height(18.dp))
-                            if (web == null) NightButton(::login, Modifier.fillMaxWidth(), enabled = !busy) {
-                                Text(if (busy) displayLabel("正在连接…") else displayLabel("登录 Apple Music"))
-                            }
-                        } else {
-                            item {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(displayLabel("资料库 · 歌曲"), Modifier.weight(1f))
-                                    WaveTextButton(::disconnect, enabled = !busy) { Text(displayLabel("断开连接")) }
-                                }
-                            }
-                            if (rows.isEmpty() && next == null) item { Text(displayLabel("资料库中还没有歌曲。")) }
-                            items(rows, key = { it.id }) { song ->
-                                val enabled = song.remoteId.isNotBlank()
-                                val tap = if (enabled) Modifier.waveClick { port.select(rows, song) } else Modifier
-                                Row(Modifier.fillMaxWidth().then(tap).padding(vertical = 5.dp),
-                                    verticalAlignment = Alignment.CenterVertically) {
-                                    Cover(song.cover, Modifier.size(48.dp).clip(RoundedCornerShape(10.dp)))
-                                    Column(Modifier.weight(1f).padding(start = 12.dp)) {
-                                        Text(song.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        Text(if (enabled) song.artist else song.artist + displayLabel(" · 无可用曲库版本"),
-                                            style = MaterialTheme.typography.bodySmall)
+                    Box(Modifier.weight(1f)) {
+                        ArtworkPage(effects, false, !expanded, { effects = false }) { showEffects ->
+                            if (showEffects) EffectsPage(appearance) { value ->
+                                scope.launch { (host.application as NightWaveApp).preferences.saveEffects(appearance, value) }
+                            } else LazyColumn(Modifier.fillMaxSize().padding(horizontal = 18.dp), state = listState,
+                                verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                item { Panel { EffectsEntry { effects = true } } }
+                                if (error.isNotEmpty()) item { Text(displayLabel(error)) }
+                                if (state.error.isNotEmpty()) item { Text(displayLabel(state.error)) }
+                                val connected = session
+                                if (connected == null) item {
+                                    Text(displayLabel("授权后，在夜航收听您 Apple Music 资料库里的歌曲。"))
+                                    Spacer(Modifier.height(18.dp))
+                                    if (web == null) NightButton(::login, Modifier.fillMaxWidth(), enabled = !busy) {
+                                        Text(if (busy) displayLabel("正在连接…") else displayLabel("登录 Apple Music"))
                                     }
+                                } else {
+                                    item {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Text(displayLabel("资料库 · 歌曲"), Modifier.weight(1f))
+                                            WaveTextButton(::disconnect, enabled = !busy) { Text(displayLabel("断开连接")) }
+                                        }
+                                    }
+                                    if (rows.isEmpty() && next == null) item { Text(displayLabel("资料库中还没有歌曲。")) }
+                                    items(rows, key = { it.id }) { song ->
+                                        val enabled = song.remoteId.isNotBlank()
+                                        val tap = if (enabled) Modifier.waveClick { port.select(rows, song) } else Modifier
+                                        Row(Modifier.fillMaxWidth().then(tap).padding(vertical = 5.dp),
+                                            verticalAlignment = Alignment.CenterVertically) {
+                                            Cover(song.cover, Modifier.size(48.dp).clip(RoundedCornerShape(10.dp)))
+                                            Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                                                Text(song.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                Text(if (enabled) song.artist else song.artist + displayLabel(" · 无可用曲库版本"),
+                                                    style = MaterialTheme.typography.bodySmall)
+                                            }
+                                        }
+                                    }
+                                    next?.let { offset -> item {
+                                        WaveTextButton({ load(connected, offset) }, enabled = !busy) {
+                                            Text(if (busy) displayLabel("正在加载…") else displayLabel("加载更多"))
+                                        }
+                                    } }
                                 }
                             }
-                            next?.let { offset -> item {
-                                WaveTextButton({ load(connected, offset) }, enabled = !busy) {
-                                    Text(if (busy) displayLabel("正在加载…") else displayLabel("加载更多"))
-                                }
-                            } }
                         }
                     }
                     if (track != null) MiniPlayer(track, state, port, appearance,

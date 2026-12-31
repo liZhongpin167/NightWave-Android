@@ -17,7 +17,7 @@
 </p>
 
 <p align="center">
-  <a href="#play">Player</a> · <a href="#collection">Library</a> · <a href="#looks">Appearance</a> · <a href="#library">Add music</a> · <a href="#servers">Connect to a NAS</a> · <a href="#updates">Updates</a>
+  <a href="#play">Player</a> · <a href="#collection">Library</a> · <a href="#looks">Appearance</a> · <a href="#library">Add music</a> · <a href="#servers">Connect to a NAS</a> · <a href="#likes">Liked songs</a> · <a href="#lyrics">Lyrics</a> · <a href="#updates">Updates</a>
 </p>
 
 <a name="play"></a>
@@ -110,7 +110,8 @@ The first time you download a track from your server, grant NightWave access to 
 
 | Source | Role | Features |
 | :--- | :--- | :--- |
-| **🐧 / Spotify** | Primary | Home recommendations, search, and playlist sync. Sync on 🐧 can be unreliable. Switch between services in the Library; each has its own playback queue. |
+| **QQ Music / Spotify** | Primary | Home recommendations, search and playlist sync. The mini player follows the current song when you browse a different service. |
+| **KuGou Music** | Online | Playlists, playback and favorites. Pause a migration without losing progress or undoing completed additions. |
 | **Subsonic** | Primary | Connect to a Subsonic server to browse playlists and view lyrics. |
 | **Navidrome** | Primary | Connect to a Navidrome server to browse playlists and view lyrics. |
 | **FN Music** | Additional | Sign in with your FN Music account or authorize access through your NAS. |
@@ -118,9 +119,9 @@ The first time you download a track from your server, grant NightWave access to 
 | **WebDAV** | Additional | Browse music on a cloud drive or a self-hosted server. Large-scale testing is still limited. |
 
 <details>
-<summary>Requirements for 🐧 Music, Spotify, and music plugins</summary>
+<summary>Requirements for QQ Music, Spotify, and music plugins</summary>
 
-- **🐧 Music:** Scan the QR code or sign in with a mainland Chinese phone number linked to your account. Available tracks and audio quality depend on your account privileges. Likes and playlist edits sync to your account.
+- **QQ Music:** Scan the QR code or sign in with a mainland Chinese phone number linked to your account. Available tracks and audio quality depend on your account privileges. Likes and playlist edits sync to your account.
 - **Spotify:** You need Spotify Premium. Register `io.nightwave.orbitlab.nw://callback` as a redirect URI in your Spotify app settings. Enter only the Client ID in [NightWave’s Spotify settings](docs/images/spotify-setup.svg), then authorize access in your browser. Playback uses the Web Playback SDK or Spotify Connect. The Spotify queue is separate from your local library’s queue.
 - **Music plugins:** Import a plugin under **My Music → Manage → Manage Sources → Music Plugins**. NightWave doesn’t bundle third-party source plugins and supports only part of the MusicFree API. Enabled plugins can receive your search terms, so only import scripts you trust.
 
@@ -130,22 +131,50 @@ The first time you download a track from your server, grant NightWave access to 
 <summary>FAQ: rearranging the queue, loading lyrics, and pinning the cover</summary>
 
 - **Pick the next track.** Choose **Play next** from a song’s menu or press and hold a track in the queue to move it. Can’t decide? Try **NightWave Drift** on the Home screen for a random pick from your library.
-- **Follow the lyrics.** NightWave reads synced and embedded lyrics. You can also import an LRC file. To load lyrics alongside a track, give both files the same name, such as `Summer.flac` and `Summer.lrc`, then grant access to their folder.
+- **Follow the lyrics.** NightWave reads synced and embedded lyrics. You can also import LRC or TXT files. To load lyrics alongside a track, give both files the same name, such as `Summer.flac` and `Summer.lrc`, then grant access to their folder.
 - **Tilt the artwork.** With motion enabled, hold the edge of the cover for three seconds to pin the angle. It stays tilted even if you close and reopen the player. Tap once to reset it.
 
 </details>
+
+<a name="likes"></a>
+
+## Sync liked songs
+
+Open **Manage → Sync liked songs**, choose your destinations and turn on **Auto-sync new likes**. When you tap the heart in NightWave, it looks for the same recording on each selected service you’re signed in to and adds it to your liked songs there.
+
+If you like a studio recording and the only match is a live version, NightWave skips it. You can pick a version in the sync history. If you undo a like, NightWave only tries to remove songs it added that time. Songs you already liked stay in your library.
+
+To bring over older favorites, choose **Import existing likes**, select the source and destination, preview the matches, then confirm. You can pause and resume without losing progress or undoing completed additions.
+
+<a name="lyrics"></a>
+
+## Lyrics and translation
+
+Tap the album cover in the player to switch to lyrics. Use the queue button to see what’s next. Cross-platform lookup can find Spotify lyrics on other services you’re signed in to. With only Spotify connected, the player shows “No lyrics.”
+
+- **Local lyrics:** When no lyrics are available, import an LRC or TXT file. File extensions are case-insensitive. NightWave remembers imports for local tracks. To remove an imported copy, open **Manage → Lyrics** while the song is playing.
+- **Dense lyrics:** Turn this on under **Manage → Lyrics** to see more lines and adjust the font size separately. Only the current line is highlighted.
+- **AI translation:** Off by default. Set up your endpoint, API key, model and target language in **Manage → Lyrics → Translation service**. Enable translation display and confirm automatic translation. When you open lyrics, NightWave waits for the regular lookup to finish. It sends deduplicated lines to your chosen service only if the song has lyrics but none of the lyrics are translated. This includes imported lyrics. Fees may apply. Tap **Translation failed · Details** to retry. A failed request won’t block the next track.
+
+### Save bilingual lyrics to local audio files
+
+**Write AI translations to audio tags** is off by default. Turn it on under **Manage → Lyrics** and grant write access to a music folder, even if you’ve granted read access before. Add more folders under **Folders for writing lyrics**. You don’t have to approve each track.
+
+NightWave displays the translation first. It only attempts to replace the lyrics tag after the song ends naturally and the player releases the file. Pausing or manually skipping a song doesn’t trigger a write. Writable FLAC, MP3, M4A, OGG and OPUS files are supported. Streams are skipped.
+
+**This changes the original audio file.** NightWave keeps the most recent pre-write backup. When available, export a copy under **Manage → Lyrics → Original audio backups**. Turning the switch off or clearing the translation cache won’t undo earlier writes. Back up your library separately before using this feature on many files.
 
 <a name="updates"></a>
 
 ## Download and install
 
-Look for **1.1.0 (Build 131)** on [GitHub Releases](https://github.com/liZhongpin167/NightWave-Android/releases) and download `NightWave-1.1.0-131-Release.apk`. If this is your first install, open the APK and follow the Android prompts.
+This source targets **1.2.0 (Build 133)**. Once published, download `NightWave-1.2.0-133-Release.apk` from [GitHub Releases](https://github.com/liZhongpin167/NightWave-Android/releases). Update stable 1.1.x in place with the same signing certificate. The separate trial package does not share accounts, download records or migration progress.
 
 ### Moving from the 1.0.0 public beta
 
-I couldn’t recover the password for the public beta’s signing keystore, so I’m using a new key starting with 1.1.0. The package name is unchanged, but Android won’t install the new build over the old one. Downloading it again won’t fix a signature mismatch. I’m sorry for the extra work.
+The signing certificate changed with version 1.1.0. The package name is the same, but Android won’t install the stable release over the 1.0.0 public beta. Downloading it again won’t resolve a signature mismatch.
 
-1. **Keep the beta installed for now.** Uninstalling clears local playlists, favorites, listening history, source settings, and preferences. There’s no full migration tool in this release.
+1. **Keep the beta installed for now.** Uninstalling clears local playlists, favorites, listening history, source settings, and preferences. Importing liked songs between services does not transfer the rest of your app data.
 2. Save a separate record of important track lists and settings, and make sure you can sign back in. If you still need the local data, keep using the public beta.
 3. Once you’re ready to clear that data, uninstall the public beta and install the stable APK. Grant access again to rescan music files in shared storage.
 

@@ -1,0 +1,11 @@
+<resources>
+    <string name="kg_artist">查看歌手</string>
+    <string name="kg_album">查看专辑</string>
+    <string name="kg_similar">相似歌曲</string>
+    <string name="kg_recent">最近播放</string>
+    <string name="kg_radio">私人电台</string>
+    <string name="kg_directory">全部榜单</string>
+    <string name="kg_daily_charts">日榜</string>
+    <string name="kg_weekdays">工作日</string>
+    <string name="lyric_show_translation">有译文时显示翻译</string>
+</resources>

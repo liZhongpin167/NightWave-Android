@@ -56,6 +56,16 @@ internal fun dockTrail(position: Float, follower: Float, rtl: Boolean): Float {
     return (lag * .56f).coerceIn(-.17f, .17f)
 }
 
+// A tap and its click must aim at the same slot. Only a real drag follows
+// fractional positions; with no finger, preserve the predictive back preview.
+internal fun dockTarget(finger: Float?, sliding: Boolean, fallback: Float): Float = when {
+    finger == null -> fallback
+    sliding -> finger
+    else -> finger.roundToInt().toFloat()
+}
+
+private const val MIN_TAP_LIFT = .5f
+
 internal fun dockCoverage(distance: Float, pressure: Float): Float {
     val resting = (1f - abs(distance)).coerceIn(0f, 1f)
     // Both icons can be under the enlarged lens halfway between adjacent slots.
@@ -107,30 +117,25 @@ internal fun NightNavigation(
     val rtl = androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl
     val interactions = remember { List(destinations.size) { MutableInteractionSource() } }
     val held = interactions.map { it.collectIsPressedAsState().value }.indexOfFirst { it }
-    val pressing = glass && (drag != null || held >= 0)
     val fluid = glass && timing.decorative
-    // Feed refraction from the same clock as the tapped tab, including rapid retaps.
-    val pulses = destinations.map { rememberWaterTap() }
+    // A sub-frame click finishes the same press, never a second lift on UP.
+    var finishLift by remember(fluid) { mutableStateOf(false) }
+    val pressing = glass && (drag != null || held >= 0 || finishLift)
     val lift = if (fluid) {
         val contact = animateFloatAsState(if (pressing) 1f else 0f,
             if (pressing) spring(.57f, 960f) else spring(.55f, 515f), label = "dock contact")
-        // Even a tap shorter than one frame should visibly lift the capsule.
-        remember(contact) { derivedStateOf {
-            val tap = inkPressure(0f, pulses.minOf { it.value })
-            if (tap > 0f) maxOf(contact.value, tap) else contact.value
-        } }
+        if (finishLift && contact.value >= MIN_TAP_LIFT) SideEffect { finishLift = false }
+        contact
     } else navigationLift(pressing, timing)
-    // The capsule lifts promptly, but the wider pool takes longer to reach the
-    // neighbouring tabs. A sub-frame tap can still ride the ink pulse on UP.
+    // The wider pool follows the same contact, but spreads more gradually.
     val field = if (fluid) {
         val shared = LocalDockPressure.current
         val pool = if (shared === NoDockPressure) remember { DockPressure() } else shared
         val spread = animateFloatAsState(if (pressing) 1f else 0f,
             if (pressing) tween(360, easing = LinearOutSlowInEasing) else spring(.88f, 235f),
             label = "dock spread")
-        val wave = remember(spread) { derivedStateOf { inkPressure(spread.value, pulses.minOf { it.value }) } }
-        DisposableEffect(pool, wave) {
-            pool.follow(wave)
+        DisposableEffect(pool, spread) {
+            pool.follow(spread)
             onDispose { pool.follow(null) }
         }
         pool
@@ -141,7 +146,7 @@ internal fun NightNavigation(
     }
     // DOWN on a different tab starts a flight, not a teleport. Only a real
     // drag or predictive back owns the exact position, without a spring delay.
-    val targetPosition = drag ?: if (glass && held >= 0) held.toFloat() else preview
+    val targetPosition = dockTarget(drag, sliding, if (glass && held >= 0) held.toFloat() else preview)
     val direct = sliding || !timing.enabled || preview != selected.toFloat() || (!fluid && drag != null)
     val ink by animateFloatAsState(targetPosition,
         when {
@@ -167,10 +172,11 @@ internal fun NightNavigation(
             val step = ((width - margin * 2) / slots).coerceAtLeast(1f)
             val slop = viewConfiguration.touchSlop
             val initial = dockPosition(down.position.x, width, margin, slots, rtl)
-            val start = if (timing.decorative) initial else initial.roundToInt().toFloat()
+            val start = initial.roundToInt()
+            val physicalSlot = if (rtl) slots - 1 - start else start
             if (field !== NoDockPressure) field.track(origin, down.position, width, size.height.toFloat(), density)
-            drag = start
-            focus = ((down.position.x - margin) / step - if (rtl) slots - 1 - start else start).coerceIn(0f,1f)
+            drag = initial
+            focus = ((down.position.x - margin) / step - physicalSlot).coerceIn(0f, 1f)
             try {
                 while (true) {
                     val event = awaitPointerEvent(PointerEventPass.Initial)
@@ -261,11 +267,11 @@ internal fun NightNavigation(
                     val color = if (miuix) lerp(scheme.onSurface, scheme.primary,
                         (1f - kotlin.math.abs(index - position)).coerceIn(0f, 1f))
                     else lerp(scheme.onSurface.copy(alpha = .74f), scheme.primary, proximity)
-                    val pulse = pulses[index]
+                    val pulse = rememberWaterTap()
                     val scope = rememberCoroutineScope()
                     val label = displayLabel(item.title)
                     val target = Modifier.weight(1f).fillMaxHeight()
-                        .clip(capsuleShape).waterTap(pulse, scheme.primary)
+                        .clip(capsuleShape).waterRing(pulse, scheme.primary)
                         .semantics {
                             this.selected = index == selected
                             // The click target keeps the same name throughout the reveal, including collapsed tabs.
@@ -273,7 +279,10 @@ internal fun NightNavigation(
                         }
                         .clickable(interactionSource = interactions[index],
                             indication = if (miuix || glass) null else LocalIndication.current, role = Role.Tab) {
-                            if (glass && timing.decorative) scope.launch { pulse.pulse() }
+                            if (fluid) {
+                                finishLift = lift.value < MIN_TAP_LIFT
+                                scope.launch { pulse.pulse() }
+                            }
                             touch.play()
                             select(index)
                         }

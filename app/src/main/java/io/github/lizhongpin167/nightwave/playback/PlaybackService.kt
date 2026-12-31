@@ -12,6 +12,13 @@ import androidx.media3.datasource.DataSourceBitmapLoader
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.exoplayer.ExoPlaybackException
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
+import io.github.lizhongpin167.nightwave.provider.kugou.KgLoadFailure
+import io.github.lizhongpin167.nightwave.provider.kugou.KgProblem
+import io.github.lizhongpin167.nightwave.provider.kugou.albumId
+import io.github.lizhongpin167.nightwave.provider.kugou.coverUrl
+import io.github.lizhongpin167.nightwave.provider.kugou.queueKey
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.*
 import com.google.common.util.concurrent.Futures
@@ -21,7 +28,11 @@ import io.github.lizhongpin167.nightwave.R
 import java.io.File
 import io.github.lizhongpin167.nightwave.data.Track
 import io.github.lizhongpin167.nightwave.data.RadioCandidate
+import io.github.lizhongpin167.nightwave.unified.MixedSession
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import java.util.UUID
 import org.json.JSONArray
 
 internal fun List<RadioCandidate>.nextRadio(history: Set<String>, current: String, join: Boolean): Pair<String, Boolean>? {
@@ -33,6 +44,7 @@ internal fun List<RadioCandidate>.nextRadio(history: Set<String>, current: Strin
 }
 
 private const val ROAM = "nightwave.roam"
+private const val KG_SNAPSHOT = "kugou-queue:v1:"
 private const val LIBRARY_SOURCE = "nightwave.source"
 private val MediaItem?.roam get() = this?.mediaMetadata?.extras?.getString(ROAM)
 internal val MediaItem?.librarySource get() = this?.mediaMetadata?.extras?.getString(LIBRARY_SOURCE)
@@ -57,6 +69,28 @@ internal fun restoredQueueIndex(order: List<String>, index: Int, id: String?, av
     return (0 until original).count { order[it] in available }
 }
 
+internal fun canRestoreLibrary(tracks: List<Track>, currentId: String?, qqOwner: String?): Boolean {
+    if (tracks.isEmpty() || currentId?.startsWith("kugou:") == true) return false
+    if (currentId?.startsWith("qqmusic:") == true && tracks.none { it.id == currentId }) return false
+    return tracks.none { track ->
+        track.sourceId.startsWith("kugou:") ||
+            (track.sourceId.startsWith("qqmusic:") && track.sourceId != qqOwner)
+    }
+}
+
+internal fun queueResumePosition(ms: Long, duration: Long): Long =
+    if (ms > 0 && ms < duration) ms else 0L
+
+internal data class QueueRead(val playlist: Long, val selection: Long, val token: String?) {
+    fun stillCurrent(now: QueueRead, count: Int) = count == 0 && this == now
+}
+
+internal fun mixedStep(command: Int): Boolean? = when (command) {
+    Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM, Player.COMMAND_SEEK_TO_NEXT -> true
+    Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM, Player.COMMAND_SEEK_TO_PREVIOUS -> false
+    else -> null
+}
+
 internal fun manualWrapIndex(
     count: Int, first: Int, hasNext: Boolean, canJump: Boolean, radio: Boolean
 ): Int? = first.takeIf { !hasNext && canJump && !radio && it in 0 until count }
@@ -64,6 +98,8 @@ internal fun manualWrapIndex(
 /** Session-only manual next: don't invent a timeline successor for preload, crossfade or auto-advance. */
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 private class ManualNextPlayer(engine: Player) : ForwardingSimpleBasePlayer(engine) {
+    fun refreshRoute() = invalidateState()
+
     private fun wrapIndex(): Int? = with(player) {
         manualWrapIndex(mediaItemCount, currentTimeline.getFirstWindowIndex(shuffleModeEnabled),
             hasNextMediaItem(), !isPlayingAd && isCommandAvailable(Player.COMMAND_SEEK_TO_MEDIA_ITEM),
@@ -72,14 +108,38 @@ private class ManualNextPlayer(engine: Player) : ForwardingSimpleBasePlayer(engi
 
     override fun getState(): SimpleBasePlayer.State {
         val state = super.getState()
-        if (wrapIndex() == null) return state
+        val mixed = MixedSession.route(player)
+        if (mixed == null && wrapIndex() == null) return state
         val commands = state.availableCommands.buildUpon()
-            .add(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM).add(Player.COMMAND_SEEK_TO_NEXT).build()
-        return state.buildUpon().setAvailableCommands(commands).build()
+            .add(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM).add(Player.COMMAND_SEEK_TO_NEXT)
+        val result = state.buildUpon()
+        if (mixed != null) {
+            commands.add(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM).add(Player.COMMAND_SEEK_TO_PREVIOUS)
+            result.setRepeatMode(mixed.repeatMode)
+        }
+        return result.setAvailableCommands(commands.build()).build()
+    }
+
+    override fun handleSetRepeatMode(repeatMode: Int): ListenableFuture<*> {
+        val mixed = MixedSession.route(player) ?: return super.handleSetRepeatMode(repeatMode)
+        mixed.repeatMode = repeatMode
+        // The queue owns repeat-all. The one-item renderer must reach ENDED.
+        return Futures.immediateVoidFuture()
+    }
+
+    override fun handleSetShuffleModeEnabled(shuffleModeEnabled: Boolean): ListenableFuture<*> {
+        MixedSession.route(player)?.shuffle(shuffleModeEnabled)
+        return super.handleSetShuffleModeEnabled(shuffleModeEnabled)
     }
 
     override fun handleSeek(mediaItemIndex: Int, positionMs: Long, seekCommand: Int): ListenableFuture<*> {
-        if (seekCommand == Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM || seekCommand == Player.COMMAND_SEEK_TO_NEXT) {
+        val mixed = MixedSession.route(player)
+        val forward = mixedStep(seekCommand)
+        if (mixed != null && forward != null) {
+            if (forward) mixed.next() else mixed.previous()
+            return Futures.immediateVoidFuture()
+        }
+        if (forward == true) {
             val first = wrapIndex()
             if (first != null) return super.handleSeek(first, C.TIME_UNSET, Player.COMMAND_SEEK_TO_MEDIA_ITEM)
         }
@@ -89,6 +149,11 @@ private class ManualNextPlayer(engine: Player) : ForwardingSimpleBasePlayer(engi
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 class PlaybackService : MediaSessionService() {
+    companion object {
+        private val ready = MutableStateFlow<Boolean?>(null)
+        // null = restore pending or service not running; false = confirmed empty.
+        internal val queueReady: StateFlow<Boolean?> get() = ready
+    }
     private lateinit var player: ExoPlayer
     private var unbindPlayback: (() -> Unit)? = null
     private var session: MediaSession? = null
@@ -98,7 +163,13 @@ class PlaybackService : MediaSessionService() {
     private var sleepEnd = 0L
     private var normalVolume = 1f
     private var restoringQueue = false
+    private var queueRevision = 0L
+    private var kgToken: String? = null
+    private var restoredArtwork: String? = null
+    private var lastPositionSave = 0L
     private val app get() = application as NightWaveApp
+    private val tags get() = app.deferredTags.playback
+    private var handingOffFade = false
     private val listeningOwner = Any()
 
     // The active renderer owns time even when its UI isn't mounted. Overlapping
@@ -118,6 +189,8 @@ class PlaybackService : MediaSessionService() {
     }
     private val pulse = object : Runnable {
         override fun run() {
+            if (kgToken != null && player.isPlaying &&
+                android.os.SystemClock.elapsedRealtime() - lastPositionSave >= 15_000L) saveQueue()
             if(sleepEnd > 0) {
                 val left = sleepEnd - android.os.SystemClock.elapsedRealtime()
                 if(left <= 0) { player.pause(); player.volume = normalVolume; sleepEnd = 0 }
@@ -128,6 +201,7 @@ class PlaybackService : MediaSessionService() {
     }
     override fun onCreate() {
         super.onCreate()
+        ready.value = null
         // Keep Media3's existing channel, notification id and command routing.
         setMediaNotificationProvider(DefaultMediaNotificationProvider.Builder(this)
             .setChannelName(R.string.nw_media_channel).build().apply {
@@ -142,15 +216,24 @@ class PlaybackService : MediaSessionService() {
         }
         val covers = DataSourceBitmapLoader(DataSourceBitmapLoader.DEFAULT_EXECUTOR_SERVICE.get(),
             DefaultDataSource.Factory(this), null, 512)
-        session = MediaSession.Builder(this, ManualNextPlayer(player))
+        session = MediaSession.Builder(this, sessionPlayer())
             .setSessionActivity(playbackActivity())
             .setBitmapLoader(CacheBitmapLoader(covers))
             .setCallback(object : MediaSession.Callback {
-            override fun onConnect(session: MediaSession, controller: MediaSession.ControllerInfo): MediaSession.ConnectionResult =
-                MediaSession.ConnectionResult.AcceptedResultBuilder(session).setAvailableSessionCommands(
-                    MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon().add(SessionCommand("SLEEP", Bundle.EMPTY)).build()).build()
+            override fun onConnect(session: MediaSession, controller: MediaSession.ControllerInfo): MediaSession.ConnectionResult {
+                val accepted = MediaSession.ConnectionResult.AcceptedResultBuilder(session)
+                if (controller.uid == android.os.Process.myUid()) {
+                    accepted.setAvailableSessionCommands(MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS
+                        .buildUpon().add(SessionCommand("SLEEP", Bundle.EMPTY)).build())
+                } else {
+                    // Preserve transport controls for system media surfaces, but keep queue ownership in NightWave.
+                    accepted.setAvailablePlayerCommands(MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS
+                        .buildUpon().remove(Player.COMMAND_SET_MEDIA_ITEM).remove(Player.COMMAND_CHANGE_MEDIA_ITEMS).build())
+                }
+                return accepted.build()
+            }
             override fun onCustomCommand(session: MediaSession, controller: MediaSession.ControllerInfo, customCommand: SessionCommand, args: Bundle): ListenableFuture<SessionResult> {
-                if(customCommand.customAction == "SLEEP") {
+                if (controller.uid == android.os.Process.myUid() && customCommand.customAction == "SLEEP") {
                     cancelMix()
                     val minutes = args.getInt("minutes").coerceIn(0, 180)
                     if(sleepEnd > 0) player.volume = normalVolume
@@ -163,6 +246,15 @@ class PlaybackService : MediaSessionService() {
         }).build()
         player.addListener(observer)
         scope.launch {
+            app.kugou.rows.collect { rows ->
+                if (rows.isEmpty() && player.currentMediaItem?.mediaId?.startsWith("kugou:") == true) {
+                    cancelMix()
+                    player.stop()
+                    player.clearMediaItems()
+                }
+            }
+        }
+        scope.launch {
             app.preferences.appearance.collect { a ->
                 tone = Tone(a)
                 if (overlap != a.fadeSeconds*1000L || preload != a.preload) {
@@ -170,33 +262,108 @@ class PlaybackService : MediaSessionService() {
                     overlap = a.fadeSeconds*1000L
                     preload = a.preload
                     player.preloadConfiguration = preloadConfig()
+                    prepareKugouNext()
                 }
             }
         }
         scope.launch {
-            val prefs = getSharedPreferences("queue", MODE_PRIVATE)
-            val ids = runCatching { JSONArray(prefs.getString("ids", "[]")) }.getOrDefault(JSONArray())
-            val currentId = prefs.getString("currentId", null)
-            val savedIndex = prefs.getInt("index", -1)
-            val order = (0 until ids.length()).map { ids.optString(it) }
-            val (tracks, startIndex) = withContext(Dispatchers.IO) {
-                val byId = order.chunked(500).flatMap { app.repository.dao.tracksByIds(it) }.associateBy(Track::id)
-                order.mapNotNull(byId::get) to restoredQueueIndex(order, savedIndex, currentId, byId.keys)
-            }
-            if(tracks.isNotEmpty() && player.mediaItemCount == 0) {
-                restoringQueue = true
-                player.repeatMode = prefs.getInt("repeat", Player.REPEAT_MODE_OFF)
-                player.shuffleModeEnabled = prefs.getBoolean("shuffle", false)
-                val albumIds = prefs.getStringSet("album", emptySet()).orEmpty()
-                val roam = prefs.getBoolean(ROAM, false)
-                player.setMediaItems(tracks.map { it.mediaItem(it.id in albumIds, roam) }, startIndex, 0L)
-                restoringQueue = false
-                saveQueue(playlistChanged = true)
-            }
+            try { restoreQueue() }
+            catch (cancel: CancellationException) { throw cancel }
+            catch (_: Exception) { /* Damaged state or an unreadable account: never try another provider. */ }
+            finally { if (isActive) ready.value = player.mediaItemCount > 0 }
         }
         handler.post(pulse)
     }
+
+    private fun sessionPlayer() = ManualNextPlayer(player).also { wrapper ->
+        MixedSession.bind(player, wrapper::refreshRoute)
+    }
+
+    private suspend fun restoreQueue() {
+        val prefs = getSharedPreferences("queue", MODE_PRIVATE)
+        fun read() = QueueRead(queueRevision, app.kugou.selectionRevision, prefs.getString("ids", null))
+        val request = read()
+        val ids = request.token ?: return
+        val currentId = prefs.getString("currentId", null)
+        val savedIndex = prefs.getInt("index", -1)
+        fun untouched() = request.stillCurrent(read(), player.mediaItemCount)
+        val tracks: List<Track>
+        val index: Int
+        val position: Long
+        if (ids.startsWith(KG_SNAPSHOT)) {
+            val snapshot = withContext(Dispatchers.IO) {
+                app.kugou.readCheckpoint(ids, savedIndex, currentId)
+            } ?: return
+            if (!untouched()) return
+            val queue = app.kugou.restore(snapshot, request.selection) ?: return
+            kgToken = ids
+            tracks = queue.rows
+            index = queue.start
+            position = queueResumePosition(prefs.getLong("position", 0L), tracks[index].duration)
+        } else {
+            // Older builds saved bare Room ids. Preserve legitimate queues without
+            // guessing the last song from the current library browsing preference.
+            val (rows, start) = withContext(Dispatchers.IO) {
+                val array = JSONArray(ids)
+                val order = List(array.length()) { array.getString(it) }
+                val byId = order.chunked(500).flatMap { app.repository.dao.tracksByIds(it) }.associateBy(Track::id)
+                val found = order.mapNotNull(byId::get)
+                if (found.any { it.sourceId.startsWith("qqmusic:") }) app.qqMusic.restore()
+                found to restoredQueueIndex(order, savedIndex, currentId, byId.keys)
+            }
+            if (!untouched()) return
+            val qq = rows.firstOrNull { it.sourceId.startsWith("qqmusic:") }?.sourceId?.takeIf(app.qqMusic::owns)
+            if (!canRestoreLibrary(rows, currentId, qq)) return
+            tracks = rows
+            index = start
+            position = 0L
+        }
+        restoringQueue = true
+        try {
+            player.repeatMode = prefs.getInt("repeat", Player.REPEAT_MODE_OFF).takeIf {
+                it == Player.REPEAT_MODE_ONE || it == Player.REPEAT_MODE_ALL
+            } ?: Player.REPEAT_MODE_OFF
+            player.shuffleModeEnabled = prefs.getBoolean("shuffle", false)
+            val albumIds = prefs.getStringSet("album", emptySet()).orEmpty()
+            val roam = prefs.getBoolean(ROAM, false)
+            player.setMediaItems(tracks.map { it.mediaItem(it.id in albumIds, roam) }, index, position)
+        } finally { restoringQueue = false }
+        // Never prepare, resolve a ticket, or start playback on restore.
+        if (kgToken == null) saveQueue(playlistChanged = true)
+    }
     @Volatile private var tone = Tone(1f,1f,1f,false)
+    private var nextCandidate: String? = null
+    private var nextRequest: Job? = null
+
+    // Media3 handles the audio buffer. Stage just the following item's short-lived
+    // provider ticket and missing artwork. Never warm a whole playlist.
+    private fun prepareKugouNext() {
+        val id = if (preload && player.playWhenReady && player.playbackState == Player.STATE_READY &&
+            player.repeatMode != Player.REPEAT_MODE_ONE &&
+            player.currentMediaItem?.mediaId?.startsWith("kugou:") == true) {
+            val next = player.nextMediaItemIndex
+            if (next in 0 until player.mediaItemCount && next != player.currentMediaItemIndex)
+                player.getMediaItemAt(next).mediaId.takeIf { app.kugou.contains(it) } else null
+        } else null
+        if (nextCandidate == id) return
+        nextCandidate = id
+        nextRequest?.cancel()
+        if (id == null) return
+        nextRequest = scope.launch {
+            delay(450)
+            if (nextCandidate != id || !app.kugou.contains(id)) return@launch
+            try {
+                withContext(Dispatchers.IO) {
+                    val song = app.kugou.details(id) ?: return@withContext
+                    if (song.coverUrl.isBlank()) app.kugou.cover(song.albumId)
+                    ensureActive()
+                    app.kugou.resolve(id)
+                }
+            } catch (cancel: CancellationException) { throw cancel }
+            catch (_: Exception) { /* The active song must not fail on a missed preload. */ }
+        }
+    }
+
     private var preload = false
     private var overlap = 0L
     private var pending: ExoPlayer? = null
@@ -206,7 +373,15 @@ class PlaybackService : MediaSessionService() {
     private val music = AudioAttributes.Builder().setUsage(C.USAGE_MEDIA)
         .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build()
     private fun engine(primary:Boolean) = ExoPlayer.Builder(this, Studio(this) { tone })
-        .setMediaSourceFactory(DefaultMediaSourceFactory(this).setDataSourceFactory { TrackDataSource(app) })
+        .setMediaSourceFactory(DefaultMediaSourceFactory(this).setDataSourceFactory { TrackDataSource(app) }
+            .setLoadErrorHandlingPolicy(object : DefaultLoadErrorHandlingPolicy() {
+                override fun getRetryDelayMsFor(info: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
+                    val failure = info.exception as? KgLoadFailure ?: return super.getRetryDelayMsFor(info)
+                    // No automatic re-authorization loops for access denials or expired sessions.
+                    return if (info.errorCount == 1 && KgProblem.parse(failure.tag) in
+                        setOf(KgProblem.TIMEOUT, KgProblem.NETWORK, KgProblem.READ)) 1000L else C.TIME_UNSET
+                }
+            }))
         .build().apply {
             setAudioAttributes(music, primary)
             setHandleAudioBecomingNoisy(primary)
@@ -216,11 +391,12 @@ class PlaybackService : MediaSessionService() {
     private fun preloadConfig() = if (preload && overlap == 0L) ExoPlayer.PreloadConfiguration(5_000_000L)
         else ExoPlayer.PreloadConfiguration.DEFAULT
 
-    private fun cancelMix() {
+    private fun cancelMix(completed: Boolean = false) {
         pending?.release()
         pending = null
         outgoing?.let {
             it.release()
+            tags.releaseFade(completed)
             player.volume = mixBase
         }
         outgoing = null
@@ -232,7 +408,8 @@ class PlaybackService : MediaSessionService() {
         if (!player.isPlaying || overlap == 0L || sleepEnd > 0L) return 500
         outgoing?.let { old ->
             val p = (player.currentPosition.toFloat()/fadeDuration).coerceIn(0f,1f)
-            if(p>=1f || !old.isPlaying) cancelMix()
+            if(p>=1f || !old.isPlaying) cancelMix(completed = old.playerError == null &&
+                (old.playbackState == Player.STATE_ENDED || old.duration > 0 && old.currentPosition >= old.duration - 80))
             else {
                 old.volume = mixBase * kotlin.math.sqrt(1f-p)
                 player.volume = mixBase * kotlin.math.sqrt(p)
@@ -266,9 +443,11 @@ class PlaybackService : MediaSessionService() {
             player = incoming
             player.volume = .01f * mixBase
             player.play()
-            session?.setPlayer(ManualNextPlayer(player))
+            session?.setPlayer(sessionPlayer())
             player.addListener(observer)
-            observer.onMediaItemTransition(player.currentMediaItem, Player.MEDIA_ITEM_TRANSITION_REASON_AUTO)
+            handingOffFade = true
+            try { observer.onMediaItemTransition(player.currentMediaItem, Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) }
+            finally { handingOffFade = false }
             extendAlbum()
             outgoing = old
             if (!player.isPlaying) cancelMix()
@@ -313,7 +492,8 @@ class PlaybackService : MediaSessionService() {
                 app.playbackHandoff.spotifyRevision == revision
             if (!stillCurrent()) return@launch
             val sourceError = (error as? ExoPlaybackException)?.type == ExoPlaybackException.TYPE_SOURCE
-            if (current == null || engine.isPlayingAd || !trackFailure(error.errorCode, sourceError)) {
+            if (current == null || current.mediaId.startsWith("kugou:") ||
+                engine.isPlayingAd || !trackFailure(error.errorCode, sourceError)) {
                 engine.pause()
                 return@launch
             }
@@ -404,25 +584,58 @@ class PlaybackService : MediaSessionService() {
     }
 
     private val observer = object : Player.Listener {
-            override fun onPlayerError(error: PlaybackException) = recover(error)
+            override fun onPlayerError(error: PlaybackException) {
+                tags.clear()
+                val id = player.currentMediaItem?.mediaId
+                if (id != null && id.startsWith("kugou:") && app.kugou.contains(id)) {
+                    val safe = generateSequence<Throwable>(error) { it.cause }.take(8)
+                        .filterIsInstance<KgLoadFailure>().firstOrNull()?.tag
+                    app.kugou.lastError = id to (safe ?: "KG-MEDIA-" + error.errorCode)
+                }
+                recover(error)
+            }
             override fun onEvents(player: Player, events: Player.Events) {
+                if (player.isPlaying && events.containsAny(Player.EVENT_MEDIA_ITEM_TRANSITION, Player.EVENT_IS_PLAYING_CHANGED)) {
+                    player.currentMediaItem?.mediaId?.takeIf { it.startsWith("kugou:") }?.let {
+                        app.kugou.heard(it)
+                        if (it == restoredArtwork) {
+                            restoredArtwork = null
+                            app.kugou.nowPlaying(it)
+                        }
+                    }
+                }
                 if (events.containsAny(Player.EVENT_MEDIA_ITEM_TRANSITION, Player.EVENT_TIMELINE_CHANGED,
                     Player.EVENT_REPEAT_MODE_CHANGED, Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED,
-                    Player.EVENT_PLAY_WHEN_READY_CHANGED, Player.EVENT_PLAYBACK_STATE_CHANGED)) extendAlbum()
+                    Player.EVENT_PLAY_WHEN_READY_CHANGED, Player.EVENT_PLAYBACK_STATE_CHANGED)) {
+                    extendAlbum()
+                    prepareKugouNext()
+                }
             }
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
                 if (!playWhenReady) {
+                    if (kgToken != null) saveQueue()
                     resetFailures()
                     app.playbackHandoff.cancelLibrary()
                 } else if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST ||
                     reason == Player.PLAY_WHEN_READY_CHANGE_REASON_REMOTE) app.playbackHandoff.requestLibrary()
             }
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_ENDED && player.playerError == null &&
+                    player.duration > 0 && player.currentPosition >= player.duration - 150) {
+                    tags.ended(player.currentMediaItem?.mediaId)
+                }
+                if (playbackState == Player.STATE_IDLE) tags.clear()
+            }
             override fun onIsPlayingChanged(isPlaying:Boolean) {
+                if (isPlaying) tags.started(player.currentMediaItem?.mediaId)
                 if (isPlaying) app.playbackHandoff.libraryStarted() else cancelMix()
                 syncListening()
             }
             override fun onPositionDiscontinuity(oldPosition:Player.PositionInfo,newPosition:Player.PositionInfo,reason:Int) {
                 if (reason == Player.DISCONTINUITY_REASON_SEEK) {
+                    if (player.duration > 0 && newPosition.positionMs >= player.duration)
+                        tags.seekToEnd(newPosition.mediaItem?.mediaId)
+                    if (kgToken != null) saveQueue()
                     cancelMix()
                     if (!advancing) {
                         resetFailures()
@@ -432,17 +645,26 @@ class PlaybackService : MediaSessionService() {
                 }
             }
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                tags.select(mediaItem?.mediaId, natural = reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO ||
+                    reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT, playing = player.isPlaying, crossfade = handingOffFade)
                 // A natural transition or user selection ends the failure run; READY alone
                 // doesn't, since a corrupt stream may fail as soon as decoding starts.
                 if (!advancing) resetFailures()
                 syncListening()
+                val kg = mediaItem?.mediaId?.takeIf { it.startsWith("kugou:") }
+                restoredArtwork = kg.takeIf { restoringQueue }
+                if (kg != null && !restoringQueue) app.kugou.nowPlaying(kg)
                 cancelMix(); saveQueue()
                 if (mediaItem.roam != "radio") unreachable.clear()
             }
             override fun onTimelineChanged(timeline: Timeline, reason: Int) {
                 // Appending the next radio song must not chop off an active fade.
                 if (outgoing == null) cancelMix()
-                if (reason == Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED) saveQueue(playlistChanged = true)
+                if (reason == Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED) {
+                    MixedSession.playlistChanged()
+                    saveQueue(playlistChanged = true)
+                    if (!restoringQueue) ready.value = player.mediaItemCount > 0
+                }
             }
             override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) { cancelMix(); saveQueue() }
             override fun onRepeatModeChanged(repeatMode: Int) { cancelMix(); saveQueue() }
@@ -451,7 +673,7 @@ class PlaybackService : MediaSessionService() {
     // A selected or restored item may never play. Keep unreadable entries out of both
     // local recents and the pending sync to a NightWave server.
     private fun recordPlayingItem(id: String) {
-        if (restoringQueue || id.isEmpty() || id == lastId) return
+        if (restoringQueue || id.isEmpty() || id.startsWith("kugou:") || id == lastId) return
         lastId = id
         scope.launch {
             val track = withContext(Dispatchers.IO) { app.repository.dao.track(id) } ?: return@launch
@@ -477,9 +699,34 @@ class PlaybackService : MediaSessionService() {
 
     private fun saveQueue(playlistChanged: Boolean = false) {
         if (restoringQueue) return
+        queueRevision++
+        val prefs = getSharedPreferences("queue", MODE_PRIVATE)
+        val current = player.currentMediaItem?.mediaId
+        if (current?.startsWith("kugou:") == true) {
+            val changed = playlistChanged || kgToken == null
+            val token = if (changed) KG_SNAPSHOT + UUID.randomUUID() else requireNotNull(kgToken)
+            kgToken = token
+            // Replace the old Room list immediately, before issuing any asynchronous
+            // write. A missing or late file cannot revive an older QQ selection.
+            prefs.edit {
+                putString("ids", token)
+                putString("currentId", app.kugou.details(current)?.queueKey())
+                putInt("index", player.currentMediaItemIndex)
+                putLong("position", player.currentPosition.coerceAtLeast(0L))
+                putInt("repeat", player.repeatMode)
+                putBoolean("shuffle", player.shuffleModeEnabled)
+                remove("album")
+                remove(ROAM)
+            }
+            lastPositionSave = android.os.SystemClock.elapsedRealtime()
+            if (changed) app.kugou.checkpoint(token, List(player.mediaItemCount) { player.getMediaItemAt(it).mediaId })
+            return
+        }
+        val replacingKg = kgToken != null || prefs.getString("ids", null)?.startsWith(KG_SNAPSHOT) == true
+        kgToken = null
         // A seek (including automatic recovery) changes the cursor, not the whole queue.
-        getSharedPreferences("queue", MODE_PRIVATE).edit {
-            if (playlistChanged) {
+        prefs.edit {
+            if (playlistChanged || replacingKg) {
                 val ids = JSONArray()
                 val album = mutableSetOf<String>()
                 for (i in 0 until player.mediaItemCount) {
@@ -497,10 +744,15 @@ class PlaybackService : MediaSessionService() {
             putInt("repeat", player.repeatMode)
             putBoolean("shuffle", player.shuffleModeEnabled)
         }
+        if (replacingKg) app.kugou.forgetCheckpoint()
     }
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo) = session
     override fun onTaskRemoved(rootIntent: Intent?) { if(!player.playWhenReady) stopSelf() }
     override fun onDestroy() {
+        tags.clear()
+        MixedSession.unbind(player)
+        if (kgToken != null) saveQueue()
+        ready.value = null
         unbindPlayback?.invoke()
         TodayListening.get(this).stop(listeningOwner)
         handler.removeCallbacks(pulse); cancelMix(); session?.release(); player.release(); scope.cancel(); super.onDestroy()

@@ -9,7 +9,6 @@
     <string name="font_mono">Monospace</string>
     <string name="font_local">Imported font</string>
     <string name="font_import">Import TTF or OTF…</string>
-    <string name="font_hint">Choose separate fonts for Chinese and English.</string>
     <string name="font_reset">Reset fonts</string>
     <string name="font_reset_confirm">Restore both default fonts and remove the imported copies from NightWave? Your original files will stay in place.</string>
     <string name="font_picker_failed">Could not open the file picker.</string>

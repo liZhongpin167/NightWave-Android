@@ -53,7 +53,7 @@ internal fun previewColors(appearance: Appearance, accent: Color?): ColorScheme 
     val accent = tones?.accent
     val libraryRadius = blurRadius(appearance.homeBlur)
     val libraryBlur = if (flow && appearance.artOpacity > 0f)
-        rememberBackdrop(seed, libraryRadius, backdropEdge(tablet, libraryRadius, true)) else seed
+        rememberBackdrop(seed, libraryRadius, libraryBackdropEdge(libraryRadius)) else seed
     val view = androidx.compose.ui.platform.LocalView.current
     val window = (view.parent as? androidx.compose.ui.window.DialogWindowProvider)?.window ?: LocalActivity.current?.window
     val light = appearance.lightBars
@@ -96,7 +96,7 @@ internal fun previewColors(appearance: Appearance, accent: Color?): ColorScheme 
             LocalContentColor provides colors.onBackground,
             LocalTouch provides rememberTouchFeedback(appearance.touchFeedback)
         ) {
-            Box(Modifier.fillMaxSize().background(colors.background)) {
+            LiquidWindow(Modifier.fillMaxSize().background(colors.background)) {
                 content(accent, seed, libraryBlur)
                 RevealOverlay()
             }

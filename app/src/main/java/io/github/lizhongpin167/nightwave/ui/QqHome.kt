@@ -8,6 +8,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.*
 import androidx.lifecycle.compose.currentStateAsState
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -27,7 +28,7 @@ import io.github.lizhongpin167.nightwave.orbit.Row as CardRow
 private const val PERSONAL_SHORTCUTS = 4
 
 @Composable internal fun qqPersonalTitle() =
-    if (language().current == Language.EN) "My playlists" else "个人歌单"
+    if (language().current == Language.EN) word(R.string.q4_mine) else "个人歌单"
 
 @Composable internal fun QqHome(state: QqScreen, tab: Int, root: LazyListState, pad: PaddingValues, hub: QqHub,
                                 player: PlayerModel, activeTab: Boolean = true) {
@@ -38,8 +39,6 @@ private const val PERSONAL_SHORTCUTS = 4
         QqLibraryShelf(state, directory, root, pad, hub)
         return
     }
-    // Two pairs on phones; use a single row only when all four tiles fit.
-    val columns = if (LocalPageWidth.current >= 186 * PERSONAL_SHORTCUTS) PERSONAL_SHORTCUTS else 2
     val pinned = remember(directory, shelf.saved) {
         directory.featured(shelf.saved).take(PERSONAL_SHORTCUTS).toList()
     }
@@ -66,7 +65,7 @@ private const val PERSONAL_SHORTCUTS = 4
                 "radio" -> item(section) { QqSongRail(QqKind.RADIO, radio.tracks, hub, player) }
                 "picks" -> item(section) {
                     Column {
-                        QqRailHeader(if (english) "Playlists for $name" else "专属于${name}的歌单") {
+                        HomeRailHeader(if (english) "Playlists for $name" else "专属于${name}的歌单") {
                             hub.explore(QqKind.RECOMMENDED)
                         }
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -82,16 +81,10 @@ private const val PERSONAL_SHORTCUTS = 4
                 }
                 "lists" -> item(section) {
                     Column {
-                        QqRailHeader(qqPersonalTitle(), action = {
-                            if (state.syncing || state.writing) {
-                                Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
-                                    CircularProgressIndicator(Modifier.size(22.dp))
-                                }
-                            } else WaveIconButton(vm::refresh, quiet = true) {
-                                Icon(Icons.Outlined.Refresh, word(R.string.qq_refresh))
-                            }
-                        }) { hub.library(QqLibrarySection.MINE) }
-                        HomeTiles(pinned.size, columns) { index, cell ->
+                        HomePersonalHeader(state.syncing || state.writing, vm::refresh, activeTab) {
+                            hub.library(QqLibrarySection.MINE)
+                        }
+                        HomePersonalTiles(pinned.size) { index, cell ->
                             val list = pinned[index]
                             GalleryShortcut(list.displayName(), cell, artwork = { modifier ->
                                 val travel = modifier.coverTravel(qqPlaylistKey(LocalCardPage.current, list.id.value))
@@ -107,10 +100,10 @@ private const val PERSONAL_SHORTCUTS = 4
                 }
                 "ranks" -> item(section) {
                     Column {
-                        QqRailHeader(qqDiscoveryTitle(QqKind.RANKS)) { hub.explore(QqKind.RANKS) }
+                        HomeRailHeader(qqDiscoveryTitle(QqKind.RANKS)) { hub.explore(QqKind.RANKS) }
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             items(ranks, key = { it.id }) { rank ->
-                                LibraryArt(CardRow(rank.title, rank.subtitle, "qq:chart:" + rank.id, rank.cover),
+                                LibraryArt(rank.chartRow(),
                                     false, Modifier.width(146.dp)) { hub.open(QqKind.RANK, rank) }
                             }
                         }
@@ -118,7 +111,7 @@ private const val PERSONAL_SHORTCUTS = 4
                 }
                 "albums" -> item(section) {
                     Column {
-                        QqRailHeader(qqDiscoveryTitle(QqKind.NEW_ALBUMS)) { hub.explore(QqKind.NEW_ALBUMS) }
+                        HomeRailHeader(qqDiscoveryTitle(QqKind.NEW_ALBUMS)) { hub.explore(QqKind.NEW_ALBUMS) }
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             items(releases.distinctBy { it.id }, key = { it.id }) { raw ->
                                 val album = if (raw.title.isEmpty()) raw.copy(title = word(R.string.qq_unknown_album)) else raw
@@ -134,7 +127,7 @@ private const val PERSONAL_SHORTCUTS = 4
     }
 }
 
-@Composable private fun QqRailHeader(title: String, action: @Composable () -> Unit = {}, all: () -> Unit) {
+@Composable internal fun HomeRailHeader(title: String, action: @Composable () -> Unit = {}, all: () -> Unit) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.weight(1f).waveClick(onClick = all)) { SectionLabel(title) }
         action()
@@ -142,20 +135,55 @@ private const val PERSONAL_SHORTCUTS = 4
     }
 }
 
+// Shared by all three cloud home pages. A loading indicator replaces the refresh button
+// in the same slot so the grid and All action do not shift while the account refreshes.
+@Composable internal fun HomePersonalHeader(
+    loading: Boolean, refresh: () -> Unit, enabled: Boolean, all: () -> Unit
+) {
+    HomeRailHeader(qqPersonalTitle(), action = {
+        if (loading) Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+            CircularProgressIndicator(Modifier.size(22.dp))
+        } else WaveIconButton(refresh, enabled = enabled, quiet = true) {
+            Icon(Icons.Outlined.Refresh, word(R.string.s_refresh))
+        }
+    }, all = all)
+}
+
+internal fun homePlaylistColumns(width: Float, scale: Float): Int = when {
+    width >= 744 * scale.coerceAtLeast(1f) -> 4
+    width >= 260 * scale.coerceAtLeast(1f) -> 2
+    else -> 1
+}
+
+@Composable internal fun HomePersonalTiles(count: Int, tile: @Composable (Int, Modifier) -> Unit) {
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val columns = homePlaylistColumns(maxWidth.value, LocalDensity.current.fontScale)
+        HomeTiles(minOf(count, PERSONAL_SHORTCUTS), columns, tile)
+    }
+}
+
+@Composable internal fun <T> HomeTrackGroups(
+    tracks: List<T>, keyOf: (T) -> String, song: @Composable (T, Int) -> Unit
+) {
+    val perColumn = 3
+    val groups = remember(tracks) { tracks.chunked(perColumn) }
+    // A playlist can contain the same recording twice. Never collapse its playback indices.
+    HomeSongShelf(groups.size, { column -> "$column:" + keyOf(groups[column].first()) }) { column ->
+        val group = groups[column]
+        Column {
+            group.forEachIndexed { row, track ->
+                SongCell(row, group.size, groupMiuix = true) { song(track, column * perColumn + row) }
+            }
+        }
+    }
+}
+
 @Composable private fun QqSongRail(kind: QqKind, source: List<Track>, hub: QqHub, player: PlayerModel) {
     val tracks = remember(source, hub) { source.filter { it.sourceId == hub.gateway.owner }.distinctBy { it.id } }
-    val groups = remember(tracks) { tracks.chunked(3) }
     Column {
-        QqRailHeader(qqDiscoveryTitle(kind)) { hub.explore(kind) }
-        HomeSongShelf(groups.size, { groups[it].first().id }) { index ->
-            val group = groups[index]
-            Column {
-                group.forEachIndexed { row, track ->
-                    SongCell(row, group.size, groupMiuix = true) {
-                        TrackRow(track, player, { player.play(track, tracks) }, swipeNext = false)
-                    }
-                }
-            }
+        HomeRailHeader(qqDiscoveryTitle(kind)) { hub.explore(kind) }
+        HomeTrackGroups(tracks, { it.id }) { track, _ ->
+            TrackRow(track, player, { player.play(track, tracks) }, swipeNext = false)
         }
     }
 }

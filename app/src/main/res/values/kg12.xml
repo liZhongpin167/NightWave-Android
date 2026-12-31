@@ -1,0 +1,19 @@
+<resources>
+    <string name="kg_added">Added to Liked Songs</string>
+    <string name="kg_present">Already liked</string>
+    <string name="kg_add">Add to Liked Songs</string>
+    <string name="kg_latest">Recently liked</string>
+    <string name="like_sync">Sync liked songs</string>
+    <string name="sync_active">On</string>
+    <string name="sync_off">Off</string>
+    <string name="sync_status">This session</string>
+    <string name="sync_choose">Skipped: no clear version match</string>
+    <string name="sync_unknown">Could not confirm the save</string>
+    <string name="sync_failed">Could not save. Try again.</string>
+    <string name="sync_missing">No matching song found</string>
+    <string name="sync_permission">Allow Spotify library access to read and save songs</string>
+    <string name="sync_changed">Account or settings changed</string>
+    <string name="sync_running">Syncing…</string>
+    <string name="sync_qq">QQ Music</string>
+    <string name="sync_local">Local music</string>
+</resources>

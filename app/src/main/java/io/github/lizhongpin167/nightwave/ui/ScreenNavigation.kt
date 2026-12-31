@@ -14,7 +14,6 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.runtime.*
 import androidx.compose.ui.MotionDurationScale
 import kotlin.coroutines.coroutineContext
-import kotlin.math.roundToInt
 
 @Composable
 internal fun rememberNavigationPager(
@@ -24,25 +23,36 @@ internal fun rememberNavigationPager(
     val pager = rememberPagerState(initialPage = selection) { count }
     val selected by rememberUpdatedState(selection)
     val settled by rememberUpdatedState(onSettled)
-    LaunchedEffect(pager, selection, timing, motion) {
-        if (pager.settledPage != selection || (!pager.isScrollInProgress && pager.currentPageOffsetFraction != 0f)) {
-            if (motion && timing.enabled) pager.animateScrollToPage(selection, animationSpec = timing.travel(NightMotion.PEER))
-            else pager.scrollToPage(selection)
+    // A second tap cancels the first animation. Its last idle frame must not
+    // commit the intermediate page back into navigation (which also clears routes).
+    val request = remember(pager, selection, timing.enabled, timing.light, motion) { Any() }
+    val latest by rememberUpdatedState(request)
+    var completed by remember(pager) { mutableStateOf<Any?>(null) }
+    LaunchedEffect(request) {
+        try {
+            if (pager.currentPage != selection || pager.currentPageOffsetFraction != 0f ||
+                pager.settledPage != selection) {
+                if (motion && timing.enabled) pager.animateScrollToPage(selection, animationSpec = timing.travel(NightMotion.PEER))
+                else pager.scrollToPage(selection)
+            }
+        } finally {
+            // A real finger drag can also take over the pager. Listen again when it settles.
+            if (latest === request) completed = request
         }
     }
     LaunchedEffect(pager) {
         // A cancelled drag can leave settledPage unchanged with two pages still visible.
         // Let the drag-to-fling handoff finish before correcting an idle partial page.
         snapshotFlow {
-            if (pager.isScrollInProgress) null else pager.currentPage to pager.currentPageOffsetFraction
+            if (completed !== latest || pager.isScrollInProgress) null else pager.currentPage to pager.currentPageOffsetFraction
         }.collectLatest { idle ->
             val (page, offset) = idle ?: return@collectLatest
             if (offset != 0f) {
                 withFrameNanos { }
-                if (!pager.isScrollInProgress && pager.currentPage == page && pager.currentPageOffsetFraction == offset) {
+                if (completed === latest && !pager.isScrollInProgress && pager.currentPage == page && pager.currentPageOffsetFraction == offset) {
                     pager.requestScrollToPage(page)
                 }
-            } else if (page != selected) {
+            } else if (completed === latest && page != selected) {
                 settled(page)
             }
         }
@@ -65,14 +75,26 @@ internal fun NightBackHandler(
     restore: suspend () -> Unit, finish: suspend () -> Unit = {},
     fallback: suspend () -> Unit = {}, onBack: () -> Unit
 ) {
-    if (!LocalPredictiveBack.current) {
-        BackHandler(enabled, onBack)
-        return
-    }
     val scope = rememberCoroutineScope()
     val motion = LocalNightMotion.current.enabled
-    val sequence = remember(enabled, motion) { BackSequence() }
+    val predictive = LocalPredictiveBack.current
+    val sequence = remember(enabled, motion, predictive) { BackSequence() }
     val live by rememberUpdatedState(sequence)
+    // A header tap and system back can arrive in one frame, including with
+    // predictive back off. Commit once, before the stack is recomposed.
+    fun commit() {
+        if (!enabled || live !== sequence || sequence.popped) return
+        sequence.popped = true
+        scope.launch {
+            withFrameNanos { }
+            sequence.popped = false
+        }
+        onBack()
+    }
+    if (!predictive) {
+        BackHandler(enabled) { commit() }
+        return
+    }
     DisposableEffect(sequence) {
         onDispose { sequence.recovery?.cancel() }
     }
@@ -109,13 +131,7 @@ internal fun NightBackHandler(
             if (moved && current()) sequence.recovery = scope.launch { restore() }
             throw cancel
         }
-        // A header tap and the dispatcher can both arrive before recomposition.
-        sequence.popped = true
-        scope.launch {
-            withFrameNanos { }
-            sequence.popped = false
-        }
-        onBack()
+        commit()
     }
 }
 
@@ -144,6 +160,7 @@ internal fun <T> backTransition(
     travel: FiniteAnimationSpec<Float>? = null,
     state: SeekableTransitionState<T> = remember { SeekableTransitionState(value) },
     remainder: ((Float) -> FiniteAnimationSpec<Float>)? = null,
+    retrace: Boolean = false,
     edge: (Float) -> Unit = {}
 ): Transition<T> {
     val transition = rememberTransition(state, label = "night back")
@@ -163,9 +180,16 @@ internal fun <T> backTransition(
             !motion || (sought && state.currentState == value) -> state.snapTo(value)
             // The player shares this state with its vertical pull. Keep its own clock.
             remainder != null && fraction > 0f -> state.animateTo(value, remainder(fraction))
+            // If Back lands during entry, keep the old pair and run its clock
+            // backwards. Replacing it with a pop swaps artwork and replays the fade.
+            retrace && !sought && state.currentState == value && state.targetState != value -> {
+                val child = state.targetState
+                state.rewind(value, child, timing.retraceDuration(fraction)) {
+                    latest === owner && previewEdge == 0f && state.targetState == child
+                }
+            }
             sought && state.targetState == value -> {
-                val ms = (timing.duration(NightMotion.PEER) * (1f - fraction)).roundToInt()
-                    .coerceAtLeast(timing.duration(NightMotion.PRESS))
+                val ms = timing.retraceDuration(1f - fraction)
                 state.animateTo(value, tween(ms, easing = NightMotion.Standard))
             }
             travel != null && fraction == 0f -> state.animateTo(value, travel)

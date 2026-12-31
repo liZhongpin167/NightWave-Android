@@ -1,3 +1,9 @@
 <resources>
+    <string name="lyric_none">无歌词</string>
+    <string name="lyric_unavailable">暂时无法获取歌词</string>
+    <string name="lyric_fallback">跨平台查找歌词</string>
+    <string name="lyric_fallback_hint">没有歌词时，用歌名和歌手在已登录的其他平台查找同一版本。</string>
+    <string name="lyric_private">也查找本地和服务器歌曲的歌词</string>
+    <string name="lyric_private_hint">开启后，会把这些歌曲的歌名和歌手发给其他平台。</string>
     <string name="lyric_neighbor_blur">上下歌词模糊</string>
 </resources>

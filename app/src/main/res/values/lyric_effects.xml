@@ -1,3 +1,9 @@
 <resources>
+    <string name="lyric_none">No lyrics</string>
+    <string name="lyric_unavailable">Lyrics are temporarily unavailable</string>
+    <string name="lyric_fallback">Find lyrics on other services</string>
+    <string name="lyric_fallback_hint">If lyrics are missing, use the title and artist to find the same recording on other services you’re signed in to.</string>
+    <string name="lyric_private">Include local and server tracks</string>
+    <string name="lyric_private_hint">This shares the title and artist with those services.</string>
     <string name="lyric_neighbor_blur">Blur surrounding lyrics</string>
 </resources>

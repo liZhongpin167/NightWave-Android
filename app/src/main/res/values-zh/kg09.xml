@@ -1,0 +1,12 @@
+<resources>
+    <string name="kg_auto">自动</string>
+    <string name="kg_playing_quality">当前播放</string>
+    <string name="kg_switch">本首音质</string>
+    <string name="kg_probe">正在检测这首歌可用的音质…</string>
+    <string name="kg_probe_empty">暂未确认可切换的音质，请重试。</string>
+    <string name="kg_cached">本次从本地缓存播放</string>
+    <string name="kg_partial">已缓存部分音频</string>
+    <string name="kg_songs">每日推荐</string>
+    <string name="kg_picks">推荐歌单</string>
+    <string name="kg_list">歌单</string>
+</resources>

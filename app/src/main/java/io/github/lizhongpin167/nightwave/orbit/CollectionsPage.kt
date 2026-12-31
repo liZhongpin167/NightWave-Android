@@ -56,9 +56,11 @@ import io.github.lizhongpin167.nightwave.ui.Text
                     fontWeight=if(selected) FontWeight.Bold else FontWeight.Normal,fontSize=14.sp)
             }
         }
-        if(c.filterLibrary) OutlinedTextField(c.search,{c.search=it},Modifier.fillMaxWidth(),
-            singleLine=true,placeholder={Text(language().res.getString(R.string.s_filter, displayLabel(category.label)))},shape=RoundedCornerShape(20.dp),
-            trailingIcon={WaveFieldAction({c.search="";c.filterLibrary=false}){Icon(Icons.Outlined.Close,displayLabel("结束筛选"))}})
+        NightSearchReveal(c.filterLibrary, focusOnOpen = true) { focus ->
+            OutlinedTextField(c.search,{c.search=it},Modifier.fillMaxWidth().then(focus),
+                singleLine=true,placeholder={Text(language().res.getString(R.string.s_filter, displayLabel(category.label)))},shape=RoundedCornerShape(20.dp),
+                trailingIcon={WaveFieldAction({c.search="";c.filterLibrary=false}){Icon(Icons.Outlined.Close,displayLabel("结束筛选"))}})
+        }
         AnimatedContent(category, Modifier.weight(1f).fillMaxWidth(), transitionSpec = {
             orbitSlide(timing, targetState.ordinal > initialState.ordinal, NightMotion.PEER)
         }, label = "Spotify collection") { tab ->
@@ -156,32 +158,33 @@ import io.github.lizhongpin167.nightwave.ui.Text
 internal const val PLAYLIST_TRACK_ART = "orbit:playlist-track:"
 
 @Composable internal fun DetailPane(c:OrbitController, page:Shelf, source:Row?, linked:Boolean=false,
-                                    art: OrbitPlaylistArt? = null, visitKey: Long = 0L) {
-    var localQuery by rememberSaveable(source?.uri){mutableStateOf("")}
-    val query=if(linked)localQuery else c.search
+                                    art: OrbitPlaylistArt? = null, visitKey: Long = 0L,
+                                    filter: PlaylistFilter? = null) {
+    val query=filter?.query?.trim() ?: c.search
     val rows=remember(page,query) { page.rows.matching(query) }
     val playlist=source?.uri.kind()=="playlist"
     val album=source?.uri.kind()=="album"
     val context=if(query.isBlank() && (playlist || album))source?.uri else null
     LaunchedEffect(source,c.permissions){ if(album || playlist)c.checkSaved(requireNotNull(source?.uri)) }
-    val state=rememberLazyListState()
+    val state=playlistScroll(filter, rememberLazyListState())
     val extra=visibleMetadata(c,rows,state,1)
     val artwork = if (playlist) source?.playlistArt(art?.key) ?: art else null
-    PlaylistCoverFrame(artwork?.image.orEmpty(), state, null) {
-        Box(Modifier.fillMaxSize().readingPane(artwork != null && LocalTablet.current)) {
-            DetailRows(rows,state,query,{if(linked)localQuery=it else c.search=it},heading={
-                if(source!=null) {
-                    CollectionHeading(c,source,linked,page.total,artwork) {
-                        if (playlist) CollectionPlayActions(c,rows,context,Modifier.padding(bottom=10.dp))
-                    }
+    PlaylistFilterFrame(artwork?.image.orEmpty(), state, null, filter, artwork != null && LocalTablet.current) {
+        DetailRows(rows,state,query,heading={
+            if(source!=null) {
+                CollectionHeading(c,source,linked,page.total,artwork) {
+                    if (playlist) CollectionPlayActions(c,rows,context,Modifier.padding(bottom=10.dp))
                 }
-            }) { i,song ->
-                val row = extra[song.uri] ?: song
-                // A playlist can repeat a track, and two visits can coexist during a pop.
-                val origin = if (playlist && row.uri != null && !row.image.isNullOrBlank() && !row.album.isNullOrBlank())
-                    "$PLAYLIST_TRACK_ART$visitKey:${source?.uri}:$i:${row.uri}" else null
-                Track(c,row,origin) { c.start(song,rows,index=i,contextUri=context) }
             }
+            if (!playlist) OutlinedTextField(query,{c.search=it},Modifier.fillMaxWidth(),
+                placeholder={Text(word(R.string.s_search))},singleLine=true,
+                leadingIcon={Icon(Icons.Outlined.Search,null)},shape=RoundedCornerShape(22.dp))
+        }) { i,song ->
+            val row = extra[song.uri] ?: song
+            // A playlist can repeat a track, and two visits can coexist during a pop.
+            val origin = if (playlist && row.uri != null && !row.image.isNullOrBlank() && !row.album.isNullOrBlank())
+                "$PLAYLIST_TRACK_ART$visitKey:${source?.uri}:$i:${row.uri}" else null
+            Track(c,row,origin) { c.start(song,rows,index=i,contextUri=context) }
         }
     }
 }
@@ -190,14 +193,15 @@ internal fun List<Row>.matching(query:String) = if(query.isBlank()) this else fi
     it.title.contains(query,true) || it.subtitle.contains(query,true)
 }
 
-@Composable internal fun DetailRows(rows:List<Row>,state:LazyListState,query:String,change:(String)->Unit,
+@Composable internal fun DetailRows(rows:List<Row>,state:LazyListState,query:String,
     heading:@Composable ()->Unit, track:@Composable (Int,Row)->Unit) {
     LazyColumn(Modifier.fillMaxSize(),state=state,contentPadding=PaddingValues(19.dp,6.dp,19.dp,14.dp)) {
         item {
             heading()
-            OutlinedTextField(query,change,Modifier.fillMaxWidth(),placeholder={Text(word(R.string.s_search))},
-                singleLine=true,leadingIcon={Icon(Icons.Outlined.Search,null)},shape=RoundedCornerShape(22.dp))
             SectionLabel((if(query.isBlank()) "全部歌曲" else "搜索结果")+" · "+rows.size)
+        }
+        if (rows.isEmpty() && query.isNotBlank()) item {
+            Text(word(R.string.s_no_matches), Modifier.padding(vertical = 16.dp))
         }
         itemsIndexed(rows) { i, song -> SongCell(i, rows.size) { track(i, song) } }
     }

@@ -4,7 +4,42 @@ import java.io.File
 
 /** Persisted cache validity; a directory refresh must not erase useful local metadata. */
 object MetadataCache {
-    fun key(track:Track)=trackId(track.sourceId,"${track.path}\u0000${track.size}\u0000${track.modified}")
+    fun key(track: Track): String {
+        // Some document providers omit LAST_MODIFIED. Size alone cannot distinguish a
+        // replacement of equal length. Never trust that local cache across a fresh scan.
+        val version = "${track.path}\u0000${track.size}\u0000${track.modified}"
+        return trackId(track.sourceId, if (track.modified <= 0 && track.path.startsWith("content://"))
+            "$version\u0000scan:${track.scan}" else version)
+    }
+
+    internal fun folderTrack(
+        sourceId: String, audio: Entry, sidecar: Entry?, text: String, stamp: Long
+    ): Track {
+        // The sidecar has already been read locally; never route it through a network
+        // reader. Hash the decoded contents too: providers can return coarse dates.
+        val revision = sidecar?.let { "saf:" + trackId(it.path, "${it.size}:${it.modified}:$text") }.orEmpty()
+        return Track(trackId(sourceId, audio.path), sourceId, path = audio.path,
+            title = audio.name.substringBeforeLast('.'), fileName = audio.name,
+            format = audio.name.substringAfterLast('.', "").uppercase(), scan = stamp,
+            size = audio.size, modified = audio.modified, lyrics = text, lyricRevision = revision)
+    }
+
+    // Called in a Room transaction only after the writer verified its replacement.
+    // Never resurrect a removed row, or copy old favorites/position over a newer state.
+    internal fun afterTagWrite(
+        expected: Track, current: Track?, tag: String, size: Long, modified: Long
+    ): Track? {
+        if (current == null || size <= 0 || tag.isBlank() ||
+            current.id != expected.id || current.sourceId != expected.sourceId ||
+            current.path != expected.path || current.remoteId != expected.remoteId ||
+            current.downloadPath != expected.downloadPath || current.lyrics != expected.lyrics ||
+            revision(current) != revision(expected)) return null
+        // A local copy of a remote song has a different physical size from its origin.
+        val next = if (current.downloadPath.isNotBlank()) current.copy(lyrics = tag)
+            else current.copy(lyrics = tag, size = size, modified = modified)
+        // Don't mark incomplete metadata as fully indexed just because the lyrics changed.
+        return next.copy(metadataKey = if (current.metadataKey == revision(current)) revision(next) else "")
+    }
     fun revision(track: Track) = key(track).let {
         val base = if (track.lyricRevision.isEmpty()) it else "$it:${track.lyricRevision}"
         // In v1 a missing cover ID was marked complete without inspecting the audio.
@@ -52,7 +87,10 @@ object MetadataCache {
             artist=if(same && !known(incoming.artist))old.artist else incoming.artist,
             album=if(same && !known(incoming.album))old.album else incoming.album,
             albumArtist=incoming.albumArtist.ifBlank {if(same)old.albumArtist else ""},
-            lyrics=incoming.lyrics.ifBlank {if(same && sameLyrics)old.lyrics else ""},
+            // A verified tag write can supersede an unchanged SAF sidecar.
+            lyrics=if (same && sameLyrics && incoming.lyricRevision.startsWith("saf:") &&
+                old.lyrics.isNotBlank()) old.lyrics
+                else incoming.lyrics.ifBlank {if(same && sameLyrics)old.lyrics else ""},
             duration=if(same && incoming.duration<=0)old.duration else incoming.duration,
             cover=if(cachedArt)old.cover else incoming.cover.ifBlank {if(same && !changedFnCover)old.cover else ""},coverOrigin=origin,
             bitrate=if(same && incoming.bitrate<=0)old.bitrate else incoming.bitrate,

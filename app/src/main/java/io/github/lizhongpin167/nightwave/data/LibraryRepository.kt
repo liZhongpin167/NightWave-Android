@@ -8,6 +8,7 @@ import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.provider.DocumentsContract
 import android.provider.MediaStore
+import io.github.lizhongpin167.nightwave.lyrics.decodeLyricText
 import io.github.lizhongpin167.nightwave.source.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
@@ -190,7 +191,7 @@ class LibraryRepository(val context: Context, val dao: LibraryDao, val remote: R
         } finally { scans.remove(source.id) }
     }
     private suspend fun merge(track: Track) {
-        dao.saveTrack(MetadataCache.merge(track,dao.track(track.id)))
+        dao.mergeLocalTrack(track)
     }
     suspend fun resumeMetadata() {
         dao.allSources().filter {it.kind!="LOCAL"}.forEach { source ->
@@ -243,21 +244,50 @@ class LibraryRepository(val context: Context, val dao: LibraryDao, val remote: R
             val parent = queue.removeFirst()
             val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, parent)
             val columns = arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME,
-                DocumentsContract.Document.COLUMN_MIME_TYPE, DocumentsContract.Document.COLUMN_SIZE)
-            val rows = mutableListOf<Pair<String, String>>()
-            context.contentResolver.query(children, columns, null, null, null)?.use { cursor ->
+                DocumentsContract.Document.COLUMN_MIME_TYPE, DocumentsContract.Document.COLUMN_SIZE,
+                DocumentsContract.Document.COLUMN_LAST_MODIFIED)
+            val rows = mutableListOf<Entry>()
+            val sidecars = mutableMapOf<String, Entry>()
+            val listing = try {
+                context.contentResolver.query(children, columns, null, null, null)
+            } catch (_: IllegalArgumentException) {
+                // Some providers reject the optional timestamp column altogether.
+                context.contentResolver.query(children, columns.take(4).toTypedArray(), null, null, null)
+            } ?: throw IOException("无法读取已授权文件夹")
+            listing.use { cursor ->
+                val size = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
+                val modified = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
+                fun value(index: Int) = if (index < 0 || cursor.isNull(index)) 0L else cursor.getLong(index).coerceAtLeast(0L)
                 while(cursor.moveToNext()) {
-                    val docId = cursor.getString(0); val name = cursor.getString(1)
+                    val docId = cursor.getString(0) ?: continue
+                    val name = cursor.getString(1) ?: continue
                     if(docId in owned || MusicFiles.excluded(docId.substringAfter(':')) || MusicFiles.excluded(name)) continue
                     if(cursor.getString(2) == DocumentsContract.Document.MIME_TYPE_DIR) queue.add(docId)
-                    else rows += name to DocumentsContract.buildDocumentUriUsingTree(tree, docId).toString()
+                    else if (isAudio(name) || name.endsWith(".lrc", true)) {
+                        val path = DocumentsContract.buildDocumentUriUsingTree(tree, docId).toString()
+                        // DocumentsContract timestamps are already milliseconds (MediaStore uses seconds).
+                        val bytes = value(size)
+                        val time = value(modified)
+                        val stat = if (tree.authority == MusicFiles.authority && (time == 0L || bytes == 0L))
+                            AudioStamp.read(context, path.toUri()) else null
+                        val entry = Entry(path, name, false,
+                            if (bytes > 0) bytes else stat?.size?.coerceAtLeast(0L) ?: 0L,
+                            if (time > 0) time else (stat?.seconds ?: 0L) * 1000L)
+                        if (name.endsWith(".lrc", true)) sidecars.putIfAbsent(name.lowercase(), entry)
+                        else rows += entry
+                    }
                 }
             }
-            for((name, path) in rows.filter { isAudio(it.first) }) {
-                val lrc = rows.firstOrNull { it.first.equals(name.substringBeforeLast('.') + ".lrc", true) }?.second
-                var text = ""
-                if(lrc != null) text = runCatching { context.contentResolver.openInputStream(lrc.toUri())!!.use { it.readBytesLimited(512 * 1024).toString(Charsets.UTF_8) } }.getOrDefault("")
-                merge(Track(trackId(source.id, path), source.id, path = path, title = name.substringBeforeLast('.'), lyrics = text, scan = stamp, fileName = name, format = name.substringAfterLast('.', "").uppercase()))
+            for (audio in rows) {
+                currentCoroutineContext().ensureActive()
+                val lrc = sidecars[audio.name.substringBeforeLast('.').lowercase() + ".lrc"]
+                val text = if (lrc == null) "" else try {
+                    context.contentResolver.openInputStream(lrc.path.toUri())?.use {
+                        decodeLyricText(it.readBytesLimited(512 * 1024))
+                    }.orEmpty()
+                } catch (cancel: CancellationException) { throw cancel }
+                  catch (_: Exception) { "" }
+                merge(MetadataCache.folderTrack(source.id, audio, lrc, text, stamp))
             }
         }
     }
@@ -432,6 +462,29 @@ class LibraryRepository(val context: Context, val dao: LibraryDao, val remote: R
     }
     @Volatile var visibleMetadataIds: List<String> = emptyList()
     private val metadataLocks=java.util.concurrent.ConcurrentHashMap<String,Mutex>()
+
+    // Refresh the row only after a successful, verified write. Do not clear other
+    // metadata, or update the size of the server original for a downloaded copy.
+    suspend fun refreshAfterTagWrite(track: Track, tag: String, size: Long): Boolean = withContext(Dispatchers.IO) {
+        if (size <= 0 || tag.isBlank()) return@withContext false
+        metadataLocks.getOrPut(track.id) { Mutex() }.withLock {
+            if (track.downloadPath.isNotBlank()) return@withLock dao.saveVerifiedTag(track, tag, size, track.modified)
+            if (!track.path.startsWith("content://") || dao.source(track.sourceId)?.kind != SourceKind.LOCAL.name)
+                return@withLock false
+            val uri = track.path.toUri()
+            val resolver = context.contentResolver
+            val stat = AudioStamp.read(context, uri) ?: return@withLock false
+            if (stat.size != size) return@withLock false
+            val stamp = if (uri.authority == MediaStore.AUTHORITY) null else try {
+                resolver.query(uri, arrayOf(DocumentsContract.Document.COLUMN_LAST_MODIFIED), null, null, null)?.use {
+                    if (it.moveToFirst() && !it.isNull(0)) it.getLong(0).takeIf { ms -> ms > 0 } else null
+                }
+            } catch (cancel: CancellationException) { throw cancel }
+              catch (_: Exception) { null }
+            // MediaStore can lag a closed FD; use its backing file's timestamp.
+            dao.saveVerifiedTag(track, tag, size, stamp ?: (stat.seconds * 1000L))
+        }
+    }
     private fun cacheCover(track: Track, data: ByteArray): String =
         File(context.filesDir, "art/${track.id}-${trackId("art", java.util.Base64.getEncoder().encodeToString(data)).take(12)}.cover")
             .apply { parentFile!!.mkdirs(); writeBytes(data) }.absolutePath

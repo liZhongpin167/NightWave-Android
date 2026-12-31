@@ -32,7 +32,8 @@ internal val MusicSource.pickerIcon: Int
 
 @Composable internal fun SourceCenter(current: MusicSource?, requested: MusicSource?, appearance: Appearance,
     active: MusicProvider?, close: () -> Unit, confirm: (MusicSource) -> Unit) {
-    var choice by rememberSaveable(current, requested) { mutableStateOf(requested ?: current ?: MusicSource.LOCAL) }
+    var savedChoice by rememberSaveable(current, requested) { mutableStateOf(requested ?: current ?: MusicSource.LOCAL) }
+    val choice = savedChoice.takeIf { it.selectable } ?: current?.takeIf { it.selectable } ?: MusicSource.LOCAL
     NightWaveTheme(appearance, "") { _, _, blur ->
         LibrarySurface("", appearance, blur) {
             val reason = if (current == choice) null else active?.blockedReason
@@ -44,6 +45,7 @@ internal val MusicSource.pickerIcon: Int
                         requested == source -> "打开分享链接"
                         source == MusicSource.LOCAL -> word(R.string.service_local_intro)
                         source == MusicSource.QQ -> word(R.string.qq_intro)
+                        source == MusicSource.KUGOU -> word(R.string.kg_intro)
                         else -> source.detail
                     })
                 }
@@ -61,16 +63,18 @@ internal val MusicSource.pickerIcon: Int
                             MusicSource.LOCAL -> R.string.service_local
                             MusicSource.SPOTIFY -> R.string.service_spotify
                             MusicSource.QQ -> R.string.qq_short
+                            MusicSource.KUGOU -> R.string.kg_search
                             MusicSource.APPLE -> R.string.service_apple
                         }
                         ListeningCard(item.title, word(detail), item.pickerIcon, item == choice,
-                            MaterialTheme.colorScheme.primary, appearance.motion, compact = true) { choice = item }
+                            MaterialTheme.colorScheme.primary, appearance.motion, compact = true) { savedChoice = item }
                     }
                 }
                 SourceNote(word(when (choice) {
                     MusicSource.LOCAL -> R.string.service_help
                     MusicSource.SPOTIFY -> R.string.service_spotify_help
                     MusicSource.QQ -> R.string.service_qq_help
+                    MusicSource.KUGOU -> R.string.kg_help
                     MusicSource.APPLE -> R.string.service_apple
                 }))
                 val notice = reason ?: when {
@@ -163,6 +167,7 @@ internal val MusicSource.pickerIcon: Int
         MusicSource.LOCAL -> Color(0xff172b66) to Color(0xff88caff)
         MusicSource.SPOTIFY -> Color(0xff052a30) to Color(0xff43ed9a)
         MusicSource.QQ -> Color(0xff064459) to Color(0xffffe478)
+        MusicSource.KUGOU -> Color(0xff093174) to Color(0xff46caff)
         MusicSource.APPLE -> Color(0xff532356) to Color(0xfffea9d7)
     }
     Canvas(modifier.background(dusk)) {
@@ -178,7 +183,7 @@ internal val MusicSource.pickerIcon: Int
                 drawLine(light.copy(.35f), Offset(x, h * .52f - height / 2),
                     Offset(x, h * .52f + height / 2), 3.dp.toPx(), androidx.compose.ui.graphics.StrokeCap.Round)
             }
-            MusicSource.QQ -> repeat(12) { i ->
+            MusicSource.QQ, MusicSource.KUGOU -> repeat(12) { i ->
                 val path = Path().apply {
                     moveTo(0f, h * (.15f + i * .055f))
                     cubicTo(w * .26f, -.36f * h, w * .56f, h * (1.32f + i * .02f), w, h * (.18f + i * .045f))

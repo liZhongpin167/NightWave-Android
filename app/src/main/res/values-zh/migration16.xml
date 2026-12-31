@@ -1,0 +1,15 @@
+<resources>
+    <string name="migration16_pause">暂停</string>
+    <string name="migration16_paused">已暂停，进度已保存在本机</string>
+    <string name="migration16_resume">恢复进度</string>
+    <string name="migration16_discard">放弃本次进度</string>
+    <string name="migration16_confirm">已恢复上次进度。核对目标账号后，可继续迁移剩余歌曲。</string>
+    <string name="migration16_more">继续迁移（%1$d 首）</string>
+    <string name="migration16_wait">等待网络恢复，稍后自动重试</string>
+    <string name="migration16_restored">已恢复上次预览</string>
+    <string name="migration16_account">请登录上次迁移使用的两个账号，再恢复进度。</string>
+    <string name="migration16_uncertain">有歌曲的收藏结果仍未确认，已跳过。请在目标平台核对。</string>
+    <string name="migration16_disk">无法读写本地进度，已停止。请检查剩余空间后重试。</string>
+    <string name="migration16_offline">网络中断，进度已保留。联网后可恢复。</string>
+    <string name="migration16_failed">暂时无法继续，进度已保留。</string>
+</resources>

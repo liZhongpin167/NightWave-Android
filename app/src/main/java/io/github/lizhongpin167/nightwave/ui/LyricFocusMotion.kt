@@ -2,6 +2,7 @@ package io.github.lizhongpin167.nightwave.ui
 
 import io.github.lizhongpin167.nightwave.data.LyricLine
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 // Empty timing markers around a notice don't make it a seekable sequence.
 internal fun hasLyricTimeline(lines: List<LyricLine>): Boolean {
@@ -35,6 +36,37 @@ internal fun shouldBlurLyric(index: Int, active: Int, browsing: Boolean, enabled
     enabled && !browsing && active >= 0 && index != active
 
 internal data class LyricFocusFrame(val alpha: Float, val scale: Float, val xDp: Float, val yDp: Float)
+
+internal fun densePitch(compact: Boolean, translated: Boolean, phonetic: Boolean): Int =
+    (if (compact) 36 else 42) + (if (translated) 17 else 0) + (if (phonetic) 16 else 0)
+
+internal val denseSizeRange = 12..28
+
+// Preserve the adaptive layout until the listener picks an absolute sp value.
+internal class DenseMetrics(compact: Boolean, spacious: Boolean, chosen: Int?) {
+    private val base = if (compact) 16 else if (spacious) 21 else 18
+    val size = chosen?.coerceIn(denseSizeRange) ?: base
+    private val scale = size.toFloat() / base
+    fun scaled(value: Int, minimum: Int = 1) = (value * scale).roundToInt().coerceAtLeast(minimum)
+    val line = scaled(if (compact) 21 else if (spacious) 27 else 24)
+    val translation = scaled(13, 11)
+    val translatedLine = scaled(17, translation + 3)
+    val romanization = scaled(if (compact) 12 else 13, 11)
+    val romanizedLine = scaled(18, romanization + 3)
+}
+
+// No travelling highlight on adjacent words during a seek. Leave every row
+// readable again while the user is manually browsing the timeline.
+internal fun LyricFocusFrame.denseFocus(index: Int, active: Int, manual: Boolean): LyricFocusFrame {
+    if (manual) return this
+    if (index == active) return copy(scale = 1f, xDp = 0f, yDp = 0f)
+    val limit = when (abs(index - active)) {
+        1 -> .57f
+        2 -> .46f
+        else -> .37f
+    }
+    return LyricFocusFrame(minOf(alpha, limit), .92f, 0f, 0f)
+}
 
 /** Two existing clocks: the player's reversible reveal and the list's actual scroll position. */
 internal fun lyricFocusFrame(

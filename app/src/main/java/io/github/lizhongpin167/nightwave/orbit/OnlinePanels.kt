@@ -22,7 +22,7 @@ import io.github.lizhongpin167.nightwave.ui.Text
 internal enum class Overlay { Account, SignOut, Pins }
 
 @Composable internal fun OnlineSettings(c:OrbitController, greet:Boolean, welcome:(Boolean)->Unit,
-    appearance:()->Unit, setup:()->Unit, show:(Overlay)->Unit) {
+    open:(String)->Unit, setup:()->Unit, show:(Overlay)->Unit) {
     val homeSections=onlineFeeds(homeLayout(true))
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal=19.dp,vertical=10.dp),
         verticalArrangement=Arrangement.spacedBy(16.dp)) {
@@ -45,7 +45,9 @@ internal enum class Overlay { Account, SignOut, Pins }
         }
         Text(word(R.string.language_settings),fontSize=13.sp,color=LocalContentColor.current.copy(alpha=.7f))
         Panel {
-            CommonPreferences(greet,welcome,appearance)
+            CommonPreferences(greet,welcome,open)
+            Rule()
+            Entry(WaveIcons.Lyrics, "歌词显示") { open("歌词显示") }
             Rule()
             HomeEditor(true,pins={show(Overlay.Pins)})
             Rule()

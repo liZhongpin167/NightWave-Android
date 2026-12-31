@@ -1,7 +1,7 @@
 <resources>
     <string name="language">语言</string>
     <string name="language_title">选择你的语言</string>
-    <string name="language_hint">你可以稍后在设置中更改语言。</string>
+    <string name="language_hint">稍后可在「管理」中切换语言。</string>
     <string name="action_continue">继续</string>
     <string name="letter_continue">继续启航</string>
     <string name="previous">上一步</string>
@@ -59,13 +59,16 @@
     <string name="appearance_motion">外观与动效</string>
     <string name="home_edit">首页与内容</string>
     <string name="queue_play_next">下一首播放</string>
-    <string name="queue_order_confirm">当前为随机播放或单曲循环。切换为顺序播放并将这首歌排到下一首？</string>
-    <string name="queue_confirm">切换并安排</string>
+    <string name="queue_disable_shuffle">关闭随机播放，并把这首歌排到下一首？</string>
+    <string name="queue_disable_repeat">关闭单曲循环，并把这首歌排到下一首？</string>
+    <string name="queue_order_confirm">切换到顺序播放，并把这首歌排到下一首？</string>
+    <string name="queue_confirm">切换并插到下一首</string>
     <string name="queue_changed">播放队列已变化，请重试</string>
     <string name="queue_same">正在播放这首歌</string>
     <string name="queue_empty_first">请先播放一首歌</string>
     <string name="queue_added">已安排为下一首</string>
     <string name="up_trial">正式版测试</string>
+    <string name="up_beta_channel">公测版和正式版</string>
     <string name="up_beta">公测版</string>
     <string name="up_nightly">每日构建</string>
     <string name="up_check">检查更新</string>
@@ -80,7 +83,7 @@
     <string name="up_download">下载更新包</string>
     <string name="up_verifying">正在校验与保存…</string>
     <string name="up_later">稍后提醒</string>
-    <string name="up_no_new">此通道暂无更新。</string>
+    <string name="up_no_new">该版本为最新版本</string>
     <string name="up_failed">无法检查更新，请检查网络连接，稍后再试。</string>
     <string name="up_bad_metadata">更新包信息不完整或校验值有误，请查看发布页。</string>
     <string name="up_partial">可访问的发布页暂无新版本，另一个发布页连接失败。</string>
@@ -101,7 +104,7 @@
     <string name="download_path">下载目录</string>
     <string name="cache">播放缓存</string>
     <string name="playback_downloads">播放与下载</string>
-    <string name="lyrics_display">歌词显示</string>
+    <string name="lyrics_display">歌词</string>
     <string name="quality">音质</string>
     <string name="sleep_timer">睡眠定时</string>
     <string name="drift">夜航漫游</string>
@@ -168,7 +171,6 @@
     <string name="volume">音量均衡</string>
     <string name="duration">淡化时长</string>
     <string name="lyrics">歌词</string>
-    <string name="equalizer">三段均衡器</string>
     <string name="reset_eq">重置均衡器</string>
     <string name="low">低频</string>
     <string name="middle">中频</string>
@@ -183,7 +185,7 @@
     <string name="username">用户名</string>
     <string name="username_opt">用户名（可选）</string>
     <string name="password">密码</string>
-    <string name="password_opt">密码（留空保留）</string>
+    <string name="password_opt">密码（留空则不更改）</string>
     <string name="password_show">显示密码</string>
     <string name="password_hide">隐藏密码</string>
     <string name="advanced">高级设置</string>
@@ -220,6 +222,8 @@
     <string name="will_save">你正在重看启航。继续会验证账号，成功后保存这个来源并开始扫描。</string>
     <string name="verify">确认连接</string>
     <string name="authorize_folder">授权音乐文件夹</string>
+    <string name="plugin_load">加载插件</string>
+    <string name="subscription_load">加载订阅</string>
     <string name="music_plugin">音乐插件</string>
     <string name="source_settings">来源设置</string>
     <string name="rescan">重新扫描</string>
@@ -239,6 +243,7 @@
     <string name="indexed">目录已索引</string>
     <string name="not_scanned">尚未扫描</string>
     <string name="reading">正在读取曲目信息</string>
+    <string name="audio_info_unavailable">暂不可用</string>
     <string name="loading">正在索引</string>
     <string name="new_playlist">新建歌单</string>
     <string name="playlist_name">歌单名称</string>
@@ -278,6 +283,9 @@
     <string name="change_layout">恢复默认布局</string>
     <string name="choose_quick">选择快捷歌单  ›</string>
     <string name="more">加载更多</string>
+    <string name="local_availability">本机状态</string>
+    <string name="audio_on_device">本机文件</string>
+    <string name="audio_streamed">播放时从来源读取</string>
     <string name="song_metadata">歌曲与来源信息</string>
     <string name="metadata">读取歌曲资料</string>
     <string name="up_folder">↑ 上一级</string>
@@ -296,7 +304,7 @@
     <string name="all_arrow">全部  ›</string>
     <string name="scan_phone">扫描手机</string>
     <string name="start_lib">让夜航听见你的音乐</string>
-    <string name="start_lib_hint">扫描手机音乐，或在来源中添加您的服务器</string>
+    <string name="start_lib_hint">扫描本机音乐，或到「管理」添加服务器。</string>
     <string name="start_playlist">请先在该来源下新建歌单</string>
     <string name="no_results">当前来源没有匹配的歌曲</string>
     <string name="empty_category">当前来源暂无此类内容</string>
@@ -321,7 +329,6 @@
     <string name="switch_sources">选择其他来源</string>
     <string name="choose_download">授权下载目录</string>
     <string name="tasks">下载任务</string>
-    <string name="clear_lyrics">歌词与按钮保持清晰</string>
     <string name="background_shared">首页、音乐库和管理共用，播放页单独设置</string>
     <string name="cache_usage">已缓存 %1$.1f MB</string>
     <string name="cache_small">已缓存不到 0.1 MB</string>
@@ -334,7 +341,7 @@
     <string name="cache_failed">播放缓存清理失败，请重试。</string>
     <string name="fade_sleep">结束前 30 秒渐弱音量，然后暂停</string>
     <string name="download_preferences">下载设置</string>
-    <string name="cache_tip">播放服务器上的音乐时，临时保存听过的片段。空间不足时，先清理最久没听的片段。关闭会清空播放缓存，不影响下载。</string>
+    <string name="cache_tip">播放服务器上的音乐时，夜航会缓存听过的片段。空间不足时，先清理最久没听的片段。关闭后会清空播放缓存，保留下载的歌曲。</string>
     <string name="s_settings">Spotify 设置</string>
     <string name="s_account">Spotify 账号</string>
     <string name="s_enable">启用 Spotify</string>
@@ -353,16 +360,18 @@
     <string name="s_end_ask">退出 Spotify 登录？</string>
     <string name="s_disable">停用</string>
     <string name="s_disable_ask">停用 Spotify？</string>
-    <string name="s_sync_favs">同步 Spotify 收藏</string>
-    <string name="s_help">停止夜航在本机的连接和同步。授权与曲库缓存会保留，您可以随时重新启用。</string>
-    <string name="s_cleanup">移除本机的 Spotify 授权、曲库缓存和搜索记录，保留 Client ID。</string>
+    <string name="s_access_confirm">授权后，再点一次爱心才会更改收藏。</string>
+    <string name="s_continue_access">前往 Spotify 授权</string>
+    <string name="s_sync_favs">允许夜航修改你的 Spotify 音乐库？</string>
+    <string name="s_help">夜航会断开此设备与 Spotify 的连接并停止同步，保留登录状态和曲库缓存。</string>
+    <string name="s_cleanup">退出后，夜航会清除本机的 Spotify 授权、曲库缓存和搜索记录，保留 Client ID。</string>
     <string name="s_play">播放</string>
     <string name="s_play_all">播放全部</string>
+    <string name="spotify_shuffle_locked">关闭随机播放后即可编辑队列。</string>
     <string name="s_shuffle">随机播放</string>
     <string name="s_play_track">播放歌曲</string>
     <string name="s_more">加载更多专辑</string>
     <string name="s_recent">加载更早的记录</string>
-    <string name="s_read">读取</string>
     <string name="s_refresh">刷新</string>
     <string name="s_remove">确认移除</string>
     <string name="s_filter">筛选%1$s</string>
@@ -397,6 +406,7 @@
     <string name="service_open_in">在%1$s打开</string>
     <string name="spotify_guide">如何获取 Client ID</string>
     <string name="spotify_enter">输入你的 Client ID</string>
+    <string name="spotify_id_format">Client ID 应为 32 位，只能包含数字 0–9 和小写字母 a–f。</string>
     <string name="spotify_valid">格式正确</string>
     <string name="spotify_guide_create">1. 前往 Spotify 开发者后台创建应用。</string>
     <string name="spotify_guide_redirect">2. 点击复制下方地址，添加至 Redirect URIs 并保存。</string>
@@ -405,7 +415,7 @@
     <string name="qq_title">QQ 音乐</string>
     <string name="qq_intro">登录后收听收藏和歌单</string>
     <string name="qq_short">连接您的 QQ 音乐曲库</string>
-    <string name="qq_voyage_methods">手机号、QQ 或微信扫码登录</string>
+    <string name="qq_voyage_methods">用手机号登录，或用 QQ、微信扫码。</string>
     <string name="qq_voyage_later">稍后登录</string>
     <string name="qq_voyage_preview">首次启航时可用手机号登录，或用 QQ、微信扫码。重看引导不会切换账号。</string>
     <string name="qq_connect">连接 QQ 音乐</string>
@@ -419,7 +429,7 @@
     <string name="qq_qq_scan">用 QQ 扫一扫，确认登录。</string>
     <string name="qq_wx_scan">用微信扫一扫，确认登录。</string>
     <string name="qq_connected">连接成功</string>
-    <string name="qq_loaded">已读取 %1$d / %2$d 首</string>
+    <string name="qq_loaded">已加载 %1$d / %2$d 首</string>
     <string name="qq_reading">正在读取歌曲…</string>
     <string name="qq_track_error">歌单读取未完成，请重试。</string>
     <string name="qq_expired">二维码已过期，重新选择登录方式</string>
@@ -427,7 +437,6 @@
     <string name="qq_failed">登录未完成，请检查网络后重试</string>
     <string name="qq_refresh">刷新 QQ 音乐曲库</string>
     <string name="qq_error_play">QQ 音乐暂时无法播放这首歌，请检查账号权益或网络</string>
-    <string name="qq_read_error">曲库读取未完成，请重试。</string>
     <string name="qq_retry">重试</string>
     <string name="qq_empty">没有找到歌单，试试刷新曲库。</string>
     <string name="qq_playlist">歌单</string>
@@ -439,9 +448,8 @@
     <string name="qq_vip">QQ 音乐会员</string>
     <string name="qq_super">超级会员</string>
     <string name="qq_standard">平台未报告有效会员</string>
-    <string name="qq_unknown">本次资料没有提供可确认的会员信息。</string>
+    <string name="qq_unknown">暂时无法确认你的 QQ 音乐会员状态。</string>
     <string name="qq_lrc_load">正在读取歌词…</string>
-    <string name="qq_lrc_retry">歌词读取失败，点此重试</string>
     <string name="qq_phone">手机号登录</string>
     <string name="qq_number">手机号码</string>
     <string name="qq_number_hint">请输入 QQ 音乐绑定的中国大陆手机号。</string>
@@ -455,7 +463,7 @@
     <string name="qq_challenge">请在夜航内完成安全验证。</string>
     <string name="qq_repeat_check">QQ 音乐再次要求验证，请改用扫码或稍后再试。</string>
     <string name="qq_no_link">平台未提供可打开的验证链接。请返回登录选项，改用扫码。</string>
-    <string name="qq_retry_send">已关闭验证页，未再次请求发送短信。</string>
+    <string name="qq_retry_send">已关闭验证页，未重新请求验证码。</string>
     <string name="qq_retry_login">已关闭验证页，登录尚未完成。</string>
     <string name="qq_reopen_check">重新打开安全验证</string>
     <string name="qq_verify">登录</string>
@@ -494,7 +502,6 @@
     <string name="qq_report_close">返回登录</string>
     <string name="qq_report_empty">未读取到可用的错误说明。</string>
     <string name="qq_report_private">收到未识别的提示，已隐藏原文。</string>
-    <string name="qq_report_matched">已按平台提示显示处理建议。</string>
     <string name="qq_report_detail">提示来源：业务详情</string>
     <string name="qq_report_service">提示来源：登录服务</string>
     <string name="qq_report_response">提示来源：平台</string>
@@ -516,12 +523,18 @@
     <string name="qq_missing_session">平台未返回完整登录授权，请改用扫码登录。</string>
     <string name="qq_restore_error">夜航未能在本机保存登录授权。</string>
     <string name="qq_auth_error">本次登录未完成，请改用扫码。</string>
-    <string name="effects_scope">这些设置适用于本机音乐、音乐服务器和 QQ 音乐，不影响 Spotify。</string>
-    <string name="effects_scope_with_apple">这些设置适用于本机音乐、音乐服务器和 QQ 音乐。Spotify 和 Apple Music 的音效由各自平台控制。</string>
     <string name="up_current">当前版本</string>
     <string name="up_saved_downloads">安装包已验签，也可从「下载」手动安装。</string>
     <string name="up_install">安装更新</string>
     <string name="up_denied">未允许夜航安装应用。可重试或手动安装。</string>
     <string name="up_install_failed">无法打开系统安装器，请手动打开已保存的安装包。</string>
     <string name="up_history_empty">暂无版本更新记录</string>
+    <string name="metadata_title">歌曲</string>
+    <string name="chart_daily">每日更新</string>
+    <string name="chart_weekly">每周更新</string>
+    <string name="downloads_entry">已下载</string>
+    <string name="local_sources_entry">音源管理</string>
+    <string name="sort_playlists">歌单排序</string>
+    <string name="playlist_ascending">名称升序</string>
+    <string name="playlist_descending">名称降序</string>
 </resources>

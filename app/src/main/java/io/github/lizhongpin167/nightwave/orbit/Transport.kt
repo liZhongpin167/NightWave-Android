@@ -95,12 +95,14 @@ class Transport(private val api:Session, val id:String, private val internalPlay
         private set
 
     fun read() = now(api.call("/me/player").also { lastRead = it })
-    internal fun command(op:String,uri:String?=null,ms:Int=0,queue:List<String> = emptyList(),guard:String?=null,source:SourceStart?=null,trace:(String,String)->Unit):Now? {
+    internal fun command(op:String,uri:String?=null,ms:Int=0,queue:List<String> = emptyList(),guard:String?=null,source:SourceStart?=null,
+                         beforeWrite: (() -> Unit)? = null, trace:(String,String)->Unit):Now? {
         fun send(action:String,body:String?=null) {
             // Recheck the live device and restrictions before every write, including a pause retry.
             if (preview && (!api.auth.web || action != op || lastRead?.let { remoteAllowed(it,id,op) } != true))
                 throw Moved()
             val extra=if(action=="seek")"&position_ms="+ms.coerceAtLeast(0) else ""
+            beforeWrite?.invoke()
             api.call("/me/player/$action?$target$extra",if(action=="previous"||action=="next")"POST" else "PUT",body)
         }
         fun snapshot():Now? {

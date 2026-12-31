@@ -18,5 +18,5 @@
     <string name="qq_like_add">Add to Liked Songs</string>
     <string name="qq_like_unknown">Check if this song is liked</string>
     <string name="qq_continue">Load more</string>
-    <string name="qq_likes_unavailable">%1$d tracks · %2$d more missing track details</string>
+    <string name="qq_likes_unavailable">Songs shown: %1$d · Missing details: %2$d</string>
 </resources>

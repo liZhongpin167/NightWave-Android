@@ -5,4 +5,7 @@
     <plurals name="source_count">
         <item quantity="other">%1$d 个音乐来源</item>
     </plurals>
+    <plurals name="playlist_count">
+        <item quantity="other">%1$d 张歌单</item>
+    </plurals>
 </resources>

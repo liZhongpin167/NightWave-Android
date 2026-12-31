@@ -109,7 +109,7 @@ internal fun Modifier.playlistArrival(page: TabArtPage?, order: Int): Modifier {
     }
 }
 
-internal class TabArtTrip(val playlistReturn: Boolean? = null) {
+internal class TabArtTrip(val playlistReturn: Boolean? = null, val focusedKey: String? = null) {
     // A compact cover lives in Scaffold's top bar, not in the inset pager. Record both
     // ends in the same enclosing surface instead of guessing the status bar/rail offsets.
     var surface: LayoutCoordinates? = null
@@ -184,18 +184,24 @@ internal fun List<TabArtSlot>.endpoint(outgoing: Boolean): TabArtSlot? {
 }
 
 @Composable
-internal fun <T> PageClock<T>.withScaffoldArtwork(covered: (T, T) -> Boolean): PageClock<T> {
+internal fun <T> PageClock<T>.withScaffoldArtwork(
+    focusKey: (T) -> String? = { null }, covered: (T, T) -> Boolean
+): PageClock<T> {
     val from = pages.currentState
     val to = pages.targetState
     // Predictive back moves both full viewports. Do not start a second flight on release.
-    if (!LocalNightMotion.current.decorative || direction.value != 0f || from == to || !covered(from, to)) return this
+    if (!LocalNightMotion.current.decorative || searching || direction.value != 0f || from == to || !covered(from, to)) return this
     val pop = returning
-    return remember(this, from, to, pop) { withTrip(TabArtTrip(pop)) }
+    return remember(this, from, to, pop) { withTrip(TabArtTrip(pop, focusKey(if (pop) from else to))) }
 }
 
 @Composable
 internal fun Modifier.tabArtwork(key: String, staticArt: Boolean = false): Modifier {
     val page = LocalTabArtwork.current ?: return this
+    // A playlist visit already knows the tapped tile. Do not allocate and
+    // record a separate layer for every other visible cover on that first frame.
+    val focused = page.trip.focusedKey
+    if (focused != null && key != focused) return this
     val layer = if (page.outgoing || staticArt) rememberGraphicsLayer() else null
     val face = LocalGalleryFace.current
     val slot = remember(page, key, layer, face) { TabArtSlot(key, page, layer, face) }

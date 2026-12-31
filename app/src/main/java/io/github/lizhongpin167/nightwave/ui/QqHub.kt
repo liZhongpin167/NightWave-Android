@@ -1,5 +1,7 @@
 package io.github.lizhongpin167.nightwave.ui
 
+import io.github.lizhongpin167.nightwave.sync.recording
+import io.github.lizhongpin167.nightwave.sync.Platform as LikePlatform
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
@@ -34,6 +36,7 @@ internal data class QqPlayerOrigin(val route: String, val fromSources: Boolean, 
 internal data class QqPlace(val key: String, val kind: QqKind?, val card: QqCard, val list: MusicPlaylistSummary?,
                             val section: QqLibrarySection? = null, val fromPage: String = "",
                             val albumTravelKey: String? = null) {
+    val filter = PlaylistFilter()
     // A preview of the previous visit can be composed while the child is still on screen.
     // Collapse the title for that visit only.
     var compact by mutableStateOf(false)
@@ -204,7 +207,23 @@ internal val LocalQqList = staticCompositionLocalOf<MusicPlaylistSummary?> { nul
     val close = { prompt = null }
     fun apply(list: MusicPlaylistSummary?, like: QqLikeChange? = null, block: suspend QqEdits.() -> Unit) {
         if (state.writing || vm.screen.value.writing) return
-        vm.change(gateway, list, like, block) { result ->
+        val knownAbsent = what is QqPrompt.Like && vm.screen.value.likeStatus(what.track) == false
+        val tap = if (like != null) player.app.likeSync.capture(LikePlatform.QQ) else null
+        var acknowledged = false
+        vm.change(gateway, list, like, {
+            if (like?.save == true && what is QqPrompt.Like) {
+                player.app.likeSync.beforeSave(LikePlatform.QQ, gateway.owner, what.track.remoteId, what.track.recording())
+            }
+            block()
+            acknowledged = true
+        }) { result ->
+            if (result == QqWriteResult.CONFIRMED && like != null && tap != null && what is QqPrompt.Like) {
+                val sync = player.app.likeSync
+                // Retain the MID for matching, but never undo an unverified source add.
+                if (like.save) sync.added(LikePlatform.QQ, gateway.owner, what.track.recording(),
+                    what.track.remoteId, reversible = knownAbsent && acknowledged, tap = tap)
+                else sync.removed(LikePlatform.QQ, gateway.owner, what.track.recording(), what.track.remoteId, tap = tap)
+            }
             player.message.value = res.getString(when (result) {
                 QqWriteResult.CONFIRMED -> R.string.q4_changed
                 QqWriteResult.ACCOUNT -> R.string.qq_panel_account
@@ -227,7 +246,7 @@ internal val LocalQqList = staticCompositionLocalOf<MusicPlaylistSummary?> { nul
                 val choices = shelf.lists.filter { it.isEditable == true }
                 if (choices.isEmpty()) Text(word(R.string.q4_no_lists))
                 choices.forEach { list ->
-                    WaveTextButton({ prompt = QqPrompt.Confirm(R.string.q4_add, what.track.title + " · " + list.title, list) {
+                    WaveTextButton({ prompt = if (list.dirId == 201) QqPrompt.Like(what.track) else QqPrompt.Confirm(R.string.q4_add, what.track.title + " · " + list.title, list) {
                         song(list, what.track, true)
                     } }) { Text(list.title) }
                 }

@@ -1,6 +1,9 @@
 @file:OptIn(androidx.compose.animation.ExperimentalAnimationApi::class,androidx.compose.animation.ExperimentalSharedTransitionApi::class)
 package io.github.lizhongpin167.nightwave.orbit
 
+import io.github.lizhongpin167.nightwave.unified.LocalMixedQueue
+import io.github.lizhongpin167.nightwave.unified.unified
+
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -17,6 +20,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.*
@@ -39,7 +43,8 @@ import io.github.lizhongpin167.nightwave.NightWaveApp
 
 private data class OrbitHeader(
     val title: String?, val sub: Boolean, val search: Boolean, val filter: Boolean,
-    val devices: Boolean, val depth: Int, val index: Int, val playlist: Boolean
+    val playlistFilter: PlaylistFilter?,
+    val devices: Boolean, val depth: Int, val index: Int, val playlist: Boolean, val searchPage: Boolean
 )
 
 // Keep each outgoing label and action bound to its own page, not the new controller state.
@@ -51,18 +56,29 @@ internal fun orbitSlide(timing: NightMotion, forward: Boolean, duration: Int): C
     return ContentTransform(enter, exit, sizeTransform = SizeTransform { _, _ -> timing.transition(duration) })
 }
 
-@Composable internal fun OnlineHost(provider:MusicProvider,c:OrbitController,a:Appearance){
-    val port=provider.player
-    val rawPlaying by port.state.collectAsStateWithLifecycle()
+// Both layouts share one controller, one progress clock and one membership lookup.
+@Composable internal fun spotifyDockPlaying22(c: OrbitController, expanded: Boolean): Playing {
+    val rawPlaying by c.state.collectAsStateWithLifecycle()
     val savedIds=c.savedIds
     val playing=rawPlaying.copy(metadata=rawPlaying.metadata?.let {
         it.copy(favorite=c.membership[it.id] ?: (it.id in savedIds))
     })
-    LaunchedEffect(c.expanded,rawPlaying.id) {
-        if(c.expanded)c.checkSaved(rawPlaying.id)
+    LaunchedEffect(c,expanded,rawPlaying.id) {
+        if(expanded)c.checkSaved(rawPlaying.id)
     }
-    val from=if(c.expanded)c.track?.context else null
-    LaunchedEffect(from) { if(from!=null)c.loadOrigin(from) }
+    val from=if(expanded)c.track?.context else null
+    LaunchedEffect(c,from) { if(from!=null)c.loadOrigin(from) }
+    LaunchedEffect(c,playing.playing) {
+        if (playing.playing) c.activity.lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
+            while (true) { c.tick(); delay(240) }
+        }
+    }
+    return playing
+}
+
+@Composable internal fun OnlineHost(provider:MusicProvider,c:OrbitController,a:Appearance){
+    val port=provider.player
+    val playing = spotifyDockPlaying22(c,c.expanded)
     val notice=remember{SnackbarHostState()}
     val localizedStatus=displayLabel(c.status)
     LaunchedEffect(c.status,c.connected) {
@@ -94,30 +110,43 @@ internal fun orbitSlide(timing: NightMotion, forward: Boolean, duration: Int): C
     val scope=rememberCoroutineScope()
     val pick=LocalModePicker.current
     var overlay by remember{mutableStateOf<Overlay?>(null)}
-    var settings by remember{mutableStateOf(false)}
+    var preferenceRoute by rememberSaveable { mutableStateOf("") }
+    val renderedPreference = preferenceRoute
+    val settings = renderedPreference.isNotEmpty()
     var setup by remember(c.connected){mutableStateOf(false)}
     val page=remember{c.activity.getSharedPreferences("last_page",0)}
     var greet by remember { mutableStateOf(page.getBoolean("greet",false)) }
     val welcome:(Boolean)->Unit={greet=it;page.edit { putBoolean("greet",it) }}
-    val appearance:()->Unit={settings=true}
+    val openPreference: (String) -> Unit = { preferenceRoute = it }
     fun select(tab:Int){
-        settings=false;setup=false
+        preferenceRoute="";setup=false
         c.selectTab(tab)
     }
-    val focus = rememberPlayerFocus()
+    val focus = rememberPlayerFocus(c.expanded && current != null)
     val rendered=c.trail.revision
     val shown=c.trail.entries.lastOrNull()
     val opened=c.expanded && current!=null
+    val detailFilter = remember(c, c.detail != null, c.detailSource?.uri) {
+        if (c.detail != null && c.detailSource?.uri.kind() == "playlist") PlaylistFilter() else null
+    }
+    val playlistFilter = when {
+        shown != null -> shown.playlistFilter
+        setup || settings || c.searching -> null
+        else -> detailFilter
+    }
+    val filtering = playlistFilter?.expanded == true
     fun back(){
         // A header callback or gesture started on the outgoing artist must not
         // immediately collapse the player that the first Back just restored.
-        if (rendered != c.trail.revision || opened != (c.expanded && current != null)) return
+        if (rendered != c.trail.revision || opened != (c.expanded && current != null) ||
+            renderedPreference != preferenceRoute) return
         when{
             focus.active->focus.close()
             opened->c.expanded=false
+            filtering->playlistFilter?.close()
             c.trail.consumeBack(rendered, holdExit = current != null)->Unit
+            settings->preferenceRoute=managementParent(renderedPreference)
             setup->setup=false
-            settings->settings=false
             c.searching->{c.searching=false;c.search=""}
             c.detail!=null->{c.detail=null;c.detailSource=null;c.detailArt=null;c.search=""}
             c.filterLibrary->{c.filterLibrary=false;c.search=""}
@@ -158,10 +187,7 @@ internal fun orbitSlide(timing: NightMotion, forward: Boolean, duration: Int): C
                         c.trail.finishPlayerReturn()
                     }
                 }
-                LaunchedEffect(playing.playing){
-                    if(playing.playing)c.activity.lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED){ while(true){c.tick();delay(240)} }
-                }
-                val playerParent = c.trail.previewsPlayer(shown, opened, current != null)
+                val playerParent = !filtering && c.trail.previewsPlayer(shown, opened, current != null)
                 val playerAlbumExit = playerParent && shown?.item?.uri.kind() == "album"
                 CompositionLocalProvider(LocalPlayerAlbumExit provides playerAlbumExit) {
                 PlayerStage(current?.cover,opened,a,playing.playing,!c.deviceSheet && !focus.active,{c.expanded=false},playerBlur,
@@ -197,8 +223,8 @@ internal fun orbitSlide(timing: NightMotion, forward: Boolean, duration: Int): C
                                 !sub && c.tab==0 -> null
                                 shown?.let { it.fromSong || it.item.uri?.startsWith("spotify:artist:")==true } == true -> displayLabel("歌手")
                                 shown!=null->shown.item.title
-                                setup || (needsSetup && !libraryRoot)->io.github.lizhongpin167.nightwave.ui.displayLabel("Spotify 设置")
-                                settings->io.github.lizhongpin167.nightwave.ui.displayLabel("外观与动效")
+                                settings->displayLabel(renderedPreference)
+                                setup || (needsSetup && !libraryRoot)->displayLabel("Spotify 设置")
                                 c.searching->displayLabel(searchHeading(c.catalog))
                                 c.detail!=null->displayLabel(c.detailTitle)
                                 c.librarySection->displayLabel(c.libraryTab.label)
@@ -209,19 +235,33 @@ internal fun orbitSlide(timing: NightMotion, forward: Boolean, duration: Int): C
                             val header = OrbitHeader(
                                 heading, sub,
                                 !needsSetup && shown==null && !settings && !setup && c.detail==null && !c.searching && c.tab!=2,
-                                c.librarySection, !needsSetup && !settings && !setup && (sub || c.tab!=1),
+                                c.librarySection, playlistFilter, !needsSetup && !settings && !setup && (sub || c.tab!=1),
                                 when {
                                     shown!=null -> 3 + c.trail.entries.size
+                                    settings -> 1 + (if (needsSetup && c.tab != 1) 1 else 0) +
+                                        (if (renderedPreference == MIGRATION_ROUTE) 1 else 0)
                                     c.detail!=null || c.searching -> 2
                                     sub -> 1
                                     else -> 0
                                 },
                                 if(c.librarySection) c.libraryTab.ordinal else c.tab,
-                                c.detailArt!=null || kind=="playlist"
+                                c.detailArt!=null || kind=="playlist",
+                                searchPage = c.searching && shown == null && !settings && !setup && !needsSetup
                             )
                             AnimatedContent(header, Modifier.fillMaxWidth().then(links.header),
                                 contentKey = { if (it.index == 1 && !it.sub) "library" else it },
                                 contentAlignment=Alignment.CenterStart, transitionSpec={
+                                    // Search results can open another detail: only lift search over its parent.
+                                    val opening = targetState.searchPage && initialState.depth < targetState.depth
+                                    val closing = initialState.searchPage && targetState.depth < initialState.depth
+                                    if (opening || closing) {
+                                        val ms = timing.duration(NightMotion.PEER)
+                                        val change = if (timing.decorative) searchPageTransition(closing, ms)
+                                            else pageFade(closing, ms)
+                                        return@AnimatedContent change.using(SizeTransform(clip = false) { _, _ ->
+                                            timing.transition(NightMotion.PEER)
+                                        })
+                                    }
                                     val peer = targetState.depth == initialState.depth
                                     val forward = if(peer) targetState.index >= initialState.index else targetState.depth > initialState.depth
                                     val duration = when {
@@ -251,14 +291,36 @@ internal fun orbitSlide(timing: NightMotion, forward: Boolean, duration: Int): C
                                         }, enabled = c.connected)
                                         Spacer(Modifier.width(8.dp))
                                     }
+                                    if (bar.playlistFilter != null) {
+                                        PlaylistFilterButton(bar.playlistFilter)
+                                        Spacer(Modifier.width(8.dp))
+                                    }
                                     if(bar.devices) PlayerButton(Icons.Outlined.Devices,"切换设备",a.motion,c::showDevices,foreground=tint,enabled=c.connected)
+                                }
+                            }
+                            val preferenceContent: @Composable (String) -> Unit = { entry ->
+                                scroll.SaveableStateProvider(entry) {
+                                    val prefs = (c.activity.application as NightWaveApp).preferences
+                                    if (entry == "外观与动效") AppearancePanel(a, dynamic) { value ->
+                                        scope.launch { prefs.saveChanges(a, value) }
+                                    } else if (entry == "歌词显示") LyricSettingsPage(a) { value ->
+                                        scope.launch { prefs.saveChanges(a, value) }
+                                    } else ManagementPage(entry, a, openPreference, ::back) { value ->
+                                        scope.launch { prefs.saveEffects(a, value) }
+                                    }
                                 }
                             }
                             if(!c.connected) {
                                 Box(Modifier.weight(1f).fillMaxWidth()) {
-                                    LibraryLanding(libraryRoot) {
-                                        if (restoring) LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 16.dp).testTag("spotify-restoring"))
-                                        else SpotifySetup(c, provider.account) { overlay=Overlay.SignOut }
+                                    ArtworkPage(renderedPreference, managementParent(renderedPreference),
+                                        settings && !opened, ::back) { entry ->
+                                        if (entry.isNotEmpty()) preferenceContent(entry)
+                                        else LibraryLanding(c.tab == 1) {
+                                            if (restoring) LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 16.dp).testTag("spotify-restoring"))
+                                            else scroll.SaveableStateProvider("spotify-setup") {
+                                                SpotifySetup(c, provider.account, openPreference) { overlay=Overlay.SignOut }
+                                            }
+                                        }
                                     }
                                 }
                                 if (restoring) dock()
@@ -271,7 +333,7 @@ internal fun orbitSlide(timing: NightMotion, forward: Boolean, duration: Int): C
                                 Box(Modifier.weight(1f)){
                                     val route=when {
                                         setup -> "spotify"
-                                        settings -> "appearance"
+                                        settings -> renderedPreference
                                         c.searching -> "search"
                                         c.detail != null -> if (c.detailArt != null) "playlist" else "detail"
                                         c.librarySection -> "collection"
@@ -279,10 +341,8 @@ internal fun orbitSlide(timing: NightMotion, forward: Boolean, duration: Int): C
                                     }
                                     val body:@Composable (String)->Unit={ entry ->
                                         when(entry){
-                                            "spotify"->SpotifySetup(c,provider.account) { overlay=Overlay.SignOut }
-                                            "appearance"->AppearancePanel(a,dynamic){value->
-                                                scope.launch { (c.activity.application as NightWaveApp).preferences.save(value) }
-                                            }
+                                            "spotify"->SpotifySetup(c,provider.account,openPreference) { overlay=Overlay.SignOut }
+                                            "外观与动效", "歌词显示", in managementPages -> preferenceContent(entry)
                                             "search"->SearchPane(c,provider.search)
                                             "collection"->scroll.SaveableStateProvider("collection") { CollectionPane(c) }
                                             "playlist", "detail"->{
@@ -296,12 +356,16 @@ internal fun orbitSlide(timing: NightMotion, forward: Boolean, duration: Int): C
                                                 val detail = c.detail ?: snapshot.value.first
                                                 val source = if (c.detail != null) c.detailSource else snapshot.value.second
                                                 val art = if (c.detail != null) c.detailArt else snapshot.value.third
-                                                if (detail != null) key(source?.uri) { DetailPane(c,detail,source, art = art) }
+                                                if (detail != null) key(source?.uri) {
+                                                    // The outgoing visit keeps its own toolbar state until its cover lands.
+                                                    val filter = remember { detailFilter }
+                                                    DetailPane(c,detail,source, art = art, filter = filter)
+                                                }
                                             }
                                             else -> NightTabs(c.tab, !opened && !sub && route == "tabs", ::back) { tab ->
                                                 scroll.SaveableStateProvider(tab) {
                                                     when (tab) {
-                                                        2 -> OnlineSettings(c,greet,welcome,appearance,{setup=true}){overlay=it}
+                                                        2 -> OnlineSettings(c,greet,welcome,openPreference,{setup=true}){overlay=it}
                                                         1 -> LibraryLanding {
                                                             Column(Modifier.fillMaxSize()) {
                                                                 if (libraryRoot) statusLine()
@@ -315,11 +379,14 @@ internal fun orbitSlide(timing: NightMotion, forward: Boolean, duration: Int): C
                                         }
                                     }
                                     // A player-owned detail previews the real player, not the browser underneath it.
-                                    BrowseHost(c,provider.catalog,!opened && !playerParent,::back) {
-                                        val parent = if (c.librarySection && route != "collection") "collection" else "tabs"
-                                        val canPop = !opened && shown==null && route != "tabs" &&
+                                    BrowseHost(c, provider.catalog, active = !opened && !playerParent && !filtering,
+                                        playerOpen = opened, back = ::back) {
+                                        val parent = if (c.librarySection && route != "collection") "collection"
+                                            else managementParent(route, "tabs")
+                                        val canPop = !opened && !filtering && shown==null && route != "tabs" &&
                                             (route != "collection" || !c.filterLibrary && c.search.isBlank())
                                         if(a.motion) ArtworkPage(route, parent, canPop, ::back,
+                                            search = { it == "search" },
                                             playlistCover = { from, to -> from == "playlist" || to == "playlist" },
                                             body = body)
                                         else body(route)
@@ -339,23 +406,59 @@ internal fun orbitSlide(timing: NightMotion, forward: Boolean, duration: Int): C
                 }
                 }
             }
-            if (c.deviceSheet) CompositionLocalProvider(LocalQueueAmount provides sheetAmount) {
-                DisposableEffect(Unit) { onDispose { sheetAmount.floatValue=0f } }
-                ConnectPanel(c)
-            }
-            c.moreSong?.let { SongOptions(c,it) }
-            if(c.askSaving) VoyageDialog(onDismissRequest={c.askSaving=false},
-                title={Text(word(R.string.s_sync_favs))},
-                text={Text(displayLabel("需要允许夜航修改收藏。授权完成后请再次点按爱心确认，不会自动修改。"))},
-                confirmButton={WaveTextButton({c.askSaving=false;c.login(setOf(SAVE_SCOPE))}){Text(word(R.string.s_auth))}},
-                dismissButton={WaveTextButton({c.askSaving=false}){Text(word(R.string.cancel))}})
-            if(c.showOrder)OrderPicker(c)
+            SpotifyDockSheets22(c, sheetAmount)
             if(overlay==Overlay.Account)AccountDialog(c,{overlay=null}){overlay=Overlay.SignOut}
             if(overlay==Overlay.Pins)PlaylistPicker(c){overlay=null}
             if(overlay==Overlay.SignOut)VoyageDialog(onDismissRequest={overlay=null},
                 title={Text(word(R.string.s_end_ask))},text={Text(word(R.string.s_cleanup))},
                 confirmButton={WaveTextButton({provider.account.signOut();overlay=null}){Text(word(R.string.s_ok))}},
                 dismissButton={WaveTextButton({overlay=null}){Text(word(R.string.cancel))}})
+    }
+}
+
+@Composable internal fun SpotifyDockSheets22(c: OrbitController, parentAmount: MutableFloatState? = null) {
+    val sheetAmount = parentAmount ?: remember(c) { mutableFloatStateOf(0f) }
+    if (parentAmount == null) {
+        // Only player-originated visits belong to this temporary browser. A library
+        // left open on the Spotify tab must not appear over another service.
+        val destination = c.trail.current
+        if (destination != null && c.trail.entries.any { it.fromPlayer }) {
+            val rendered = c.trail.revision
+            fun back() {
+                val filter = destination.playlistFilter
+                if (filter?.expanded == true) filter.close() else c.trail.consumeBack(rendered)
+            }
+            WaveSheet({ c.closeDockVisits22() }, frost = true) {
+                val catalog = remember(c) { io.github.lizhongpin167.nightwave.provider.SpotifyProvider(c).catalog }
+                Line(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    PlayerButton(WaveIcons.Back,"返回",LocalNightMotion.current.enabled,::back)
+                    WavePageTitle(destination.item.title, true, Modifier.weight(1f).padding(start = 6.dp))
+                    PlaylistFilterButton(destination.playlistFilter)
+                }
+                Box(Modifier.fillMaxWidth().fillMaxHeight(.85f)) {
+                    BrowseHost(c, catalog, destination.playlistFilter?.expanded != true, false, ::back) {}
+                }
+            }
+        }
+    }
+    if (c.deviceSheet) CompositionLocalProvider(LocalQueueAmount provides sheetAmount) {
+                DisposableEffect(Unit) { onDispose { sheetAmount.floatValue=0f } }
+                ConnectPanel(c)
+            }
+            c.moreSong?.let { SongOptions(c,it) }
+            if(c.askSaving) VoyageDialog(onDismissRequest={c.askSaving=false},
+                title={Text(word(R.string.s_sync_favs))},
+                text={Text(word(R.string.s_access_confirm))},
+                confirmButton={WaveTextButton({c.askSaving=false;c.login(setOf(SAVE_SCOPE))}){Text(word(R.string.s_continue_access))}},
+                dismissButton={WaveTextButton({c.askSaving=false}){Text(word(R.string.cancel))}})
+            if(c.showOrder)OrderPicker(c)
+}
+
+internal fun OrbitController.closeDockVisits22() {
+    while (trail.current != null && trail.entries.any { it.fromPlayer }) {
+        val before = trail.revision
+        trail.consumeBack(before)
+        if (trail.revision == before) break
     }
 }
 
@@ -392,8 +495,13 @@ internal fun orbitSlide(timing: NightMotion, forward: Boolean, duration: Int): C
             c.queue.rows[cursor.index].uri!=row.uri && c.track?.row?.uri!=row.uri
     } }
     var insert by remember(row.uri,c.track?.row?.uri){mutableStateOf(false)}
-    if(insert && eligible) QueuePane(c,row){insert=false}
-    QueueSwipe(eligible,null,{insert=true}) {
+    val mixed = LocalMixedQueue.current
+    val mixedTrack = mixed != null && row.uri?.startsWith("spotify:track:") == true
+    if(insert && eligible && !mixedTrack) QueuePane(c,row){insert=false}
+    QueueSwipe(eligible || mixedTrack,null,{
+        if (mixed != null && mixedTrack) mixed.insertNative(c.mixedOwner()?.let { row.unified(it) })
+        else insert = true
+    }) {
         Line(Modifier.fillMaxWidth().then(if (row.uri != null) Modifier.waveClick(onClick = run) else Modifier).padding(vertical=6.dp),verticalAlignment=Alignment.CenterVertically){
             if (albumOrigin == null) Thumb(row.image,48.dp)
             else Box(Modifier.coverTravel(albumOrigin), propagateMinConstraints = true) { Thumb(row.image,48.dp) }
@@ -590,7 +698,7 @@ internal fun orbitSlide(timing: NightMotion, forward: Boolean, duration: Int): C
     }
 }
 
-@Composable private fun QueuePane(c: OrbitController, insert: Row? = null, close: () -> Unit) {
+@Composable internal fun QueuePane(c: OrbitController, insert: Row? = null, close: () -> Unit) {
     val current = c.track ?: return
     val cursor = c.queue.cursor(current)
     val initial = if (cursor.valid) c.queue.rows else listOf(current.row)
@@ -615,7 +723,7 @@ internal fun orbitSlide(timing: NightMotion, forward: Boolean, duration: Int): C
         if(!dirty) WaveTextButton({dismiss {close();c.showConnectQueue()}},enabled=!c.playerBusy){Text(displayLabel("查看 Spotify 实际队列  ›"))}
         val hint = when {
             !cursor.valid -> "此设备的队列由 Spotify 管理"
-            current.shuffle -> "切回顺序播放后可编辑队列"
+            current.shuffle -> word(R.string.spotify_shuffle_locked)
             dirty && current.playing -> "应用后从当前进度重新载入，声音可能短暂停顿"
             dirty -> "在夜航继续播放时生效，不修改歌单"
             else -> "长按排序  ·  左滑移除  ·  右滑下一首播放"

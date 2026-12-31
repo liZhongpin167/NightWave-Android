@@ -5,39 +5,40 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.GraphicEq
-import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.ui.Alignment
+import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import io.github.lizhongpin167.nightwave.NightWaveApp
-import io.github.lizhongpin167.nightwave.R
 import io.github.lizhongpin167.nightwave.data.Appearance
-import io.github.lizhongpin167.nightwave.provider.apple.appleEnabled
-import kotlinx.coroutines.launch
 
-@Composable internal fun EffectsEntry() {
-    var open by rememberSaveable { mutableStateOf(false) }
-    val scope = rememberCoroutineScope()
-    Entry(Icons.Outlined.GraphicEq, "播放衔接与音效") { open = true }
-    if (!open) return
-    val prefs = (LocalContext.current.applicationContext as NightWaveApp).preferences
-    val settings by prefs.appearance.collectAsStateWithLifecycle<Appearance?>(null)
-    WaveSheet(close = { open = false }, frost = true, reading = true) {
-        Column(Modifier.fillMaxWidth().heightIn(max = 690.dp).padding(horizontal = 18.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                val scopeText = if (appleEnabled) R.string.effects_scope_with_apple else R.string.effects_scope
-                Text(word(scopeText), Modifier.weight(1f), fontSize = 13.sp, lineHeight = 19.sp)
-                WaveTextButton({ open = false }) { Text(word(R.string.done)) }
-            }
-            Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
-                settings?.let { current ->
-                    PlaybackEffects(current) { value -> scope.launch { prefs.saveEffects(current, value) } }
-                }
-            }
-        }
+// Stable route keys, not translated text. Both browser hosts own the toolbar and back gesture.
+internal const val SOUND_ROUTE = "播放衔接与音效"
+internal const val LIKE_SYNC_ROUTE = "同步喜欢的歌曲"
+internal const val MIGRATION_ROUTE = "迁移已有收藏"
+internal const val CACHE_DOWNLOAD_ROUTE = "播放缓存与下载"
+internal val managementPages = setOf(SOUND_ROUTE, LIKE_SYNC_ROUTE, MIGRATION_ROUTE)
+
+internal fun managementParent(route: String, root: String = "") =
+    if (route == MIGRATION_ROUTE) LIKE_SYNC_ROUTE else root
+
+@Composable internal fun EffectsEntry(open: () -> Unit) {
+    Entry(Icons.Outlined.GraphicEq, SOUND_ROUTE, action = open)
+}
+
+@Composable internal fun EffectsPage(appearance: Appearance, save: (Appearance) -> Unit) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+        .padding(horizontal = 20.dp, vertical = 12.dp)) {
+        PlaybackEffects(appearance, showTitle = false, save = save)
+        Spacer(Modifier.height(24.dp + LocalLibraryBottomPadding.current))
+    }
+}
+
+@Composable internal fun ManagementPage(
+    route: String, appearance: Appearance, open: (String) -> Unit, back: () -> Unit,
+    saveEffects: (Appearance) -> Unit
+) {
+    when (route) {
+        SOUND_ROUTE -> EffectsPage(appearance, saveEffects)
+        LIKE_SYNC_ROUTE -> LikeSyncPage { open(MIGRATION_ROUTE) }
+        MIGRATION_ROUTE -> MigrationPage(back)
     }
 }

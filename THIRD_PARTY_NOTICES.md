@@ -47,3 +47,18 @@ network-specific playback preferences and rendition reporting. The adapted
 QQMusicPlaybackVkeyClient matches playback metadata to the selected rendition.
 The official QQ Music handoff uses a public song page, not a media URL.
 Existing source attributions and licenses above remain in effect.
+
+## MusicOne · KuGou integration (Build 133)
+
+MusicOne / HGODLK and contributors — GPL-3.0
+[Upstream revision](https://github.com/HGODLK/MusicOne/commit/aaac6059fa8ba79783254f6f4959a0df2c173ec8)
+
+NightWave uses the MusicOne source SDK and KuGou data adapter. NightWave handles
+the UI, session boundaries and paging. The production build removes the two
+KuGou trial logging functions. The full [GPL-3.0 license](app/src/main/assets/licenses/MusicOne-GPL-3.0.txt)
+is also packaged in the app.
+
+## ZXing
+
+ZXing Core 3.5.3 (`com.google.zxing:core`), ZXing authors, Apache License 2.0.
+See the [Apache 2.0 license](app/src/main/assets/licenses/ZXing-Apache-2.0.txt).

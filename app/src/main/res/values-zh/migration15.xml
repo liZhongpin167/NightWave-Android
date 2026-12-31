@@ -1,0 +1,4 @@
+<resources>
+    <string name="migration15_channel">收藏迁移</string>
+    <string name="migration15_progress">%1$s · %2$d/%3$d 首</string>
+</resources>

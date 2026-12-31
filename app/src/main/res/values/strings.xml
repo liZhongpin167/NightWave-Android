@@ -1,7 +1,7 @@
 <resources>
     <string name="language">Language</string>
     <string name="language_title">Choose your language</string>
-    <string name="language_hint">You can change this later in Settings.</string>
+    <string name="language_hint">You can change the language later under Manage.</string>
     <string name="action_continue">Continue</string>
     <string name="letter_continue">Continue</string>
     <string name="previous">Back</string>
@@ -59,13 +59,16 @@
     <string name="appearance_motion">Appearance &amp; Motion</string>
     <string name="home_edit">Home &amp; Content</string>
     <string name="queue_play_next">Play next</string>
-    <string name="queue_order_confirm">Switch to sequential playback and play this song next?</string>
-    <string name="queue_confirm">Switch and queue</string>
+    <string name="queue_disable_shuffle">Turn off shuffle and play this song next?</string>
+    <string name="queue_disable_repeat">Turn off repeat one and play this song next?</string>
+    <string name="queue_order_confirm">Switch to playing in order and play this song next?</string>
+    <string name="queue_confirm">Switch &amp; play next</string>
     <string name="queue_changed">Queue changed. Try again.</string>
     <string name="queue_same">This song is already playing.</string>
     <string name="queue_empty_first">Start playing a song first.</string>
     <string name="queue_added">Queued to play next</string>
     <string name="up_trial">Release test</string>
+    <string name="up_beta_channel">Beta &amp; stable</string>
     <string name="up_beta">Beta</string>
     <string name="up_nightly">Nightly</string>
     <string name="up_check">Check for updates</string>
@@ -80,7 +83,7 @@
     <string name="up_download">Download update</string>
     <string name="up_verifying">Verifying and saving…</string>
     <string name="up_later">Remind me later</string>
-    <string name="up_no_new">No newer build on this channel.</string>
+    <string name="up_no_new">You’re using the latest version.</string>
     <string name="up_failed">Could not check for updates. Check your connection and try again.</string>
     <string name="up_bad_metadata">The update has incomplete or invalid package details. Check the release page.</string>
     <string name="up_partial">No update found on the available release page. The other page could not be reached.</string>
@@ -101,7 +104,7 @@
     <string name="download_path">Download Folder</string>
     <string name="cache">Playback Cache</string>
     <string name="playback_downloads">Playback &amp; Downloads</string>
-    <string name="lyrics_display">Lyrics Display</string>
+    <string name="lyrics_display">Lyrics</string>
     <string name="quality">Audio Quality</string>
     <string name="sleep_timer">Sleep Timer</string>
     <string name="drift">NightWave Drift</string>
@@ -153,7 +156,7 @@
     <string name="player_wall">Player Background</string>
     <string name="cover_color">Match album art</string>
     <string name="lyric_glow">Lyric glow</string>
-    <string name="lyric_bar">Lyrics progress</string>
+    <string name="lyric_bar">Lyrics progress bar</string>
     <string name="hide_art">Hide album art</string>
     <string name="backdrop">Main Background</string>
     <string name="bg_blur">Background blur</string>
@@ -168,7 +171,6 @@
     <string name="volume">Normalize volume</string>
     <string name="duration">Fade duration</string>
     <string name="lyrics">Lyrics</string>
-    <string name="equalizer">Three-band equalizer</string>
     <string name="reset_eq">Reset equalizer</string>
     <string name="low">Bass</string>
     <string name="middle">Midrange</string>
@@ -183,7 +185,7 @@
     <string name="username">Username</string>
     <string name="username_opt">Username (optional)</string>
     <string name="password">Password</string>
-    <string name="password_opt">Password (blank to keep)</string>
+    <string name="password_opt">Password (leave blank to keep the current one)</string>
     <string name="password_show">Show password</string>
     <string name="password_hide">Hide password</string>
     <string name="advanced">Advanced Settings</string>
@@ -220,6 +222,8 @@
     <string name="will_save">You’re replaying the tour. Continuing will verify the account, save the source and start scanning.</string>
     <string name="verify">Confirm Connection</string>
     <string name="authorize_folder">Grant Folder Access</string>
+    <string name="plugin_load">Load plugin</string>
+    <string name="subscription_load">Load subscription</string>
     <string name="music_plugin">Music Plugins</string>
     <string name="source_settings">Source Settings</string>
     <string name="rescan">Rescan</string>
@@ -239,6 +243,7 @@
     <string name="indexed">Folders indexed</string>
     <string name="not_scanned">Not scanned</string>
     <string name="reading">Reading track details</string>
+    <string name="audio_info_unavailable">Unavailable</string>
     <string name="loading">Indexing</string>
     <string name="new_playlist">New Playlist</string>
     <string name="playlist_name">Playlist name</string>
@@ -278,6 +283,9 @@
     <string name="change_layout">Reset Layout</string>
     <string name="choose_quick">Choose Quick Playlists  ›</string>
     <string name="more">Load More</string>
+    <string name="local_availability">Local availability</string>
+    <string name="audio_on_device">On this device</string>
+    <string name="audio_streamed">Streams on playback</string>
     <string name="song_metadata">Track and Source Info</string>
     <string name="metadata">Read Song Details</string>
     <string name="up_folder">↑ Parent folder</string>
@@ -296,7 +304,7 @@
     <string name="all_arrow">All  ›</string>
     <string name="scan_phone">Scan Device</string>
     <string name="start_lib">Bring Your Music to NightWave</string>
-    <string name="start_lib_hint">Scan music on your phone or add your server in Sources</string>
+    <string name="start_lib_hint">Scan this device for music or add a server under Manage.</string>
     <string name="start_playlist">Create a playlist for this source first</string>
     <string name="no_results">No matches in this source</string>
     <string name="empty_category">Nothing here for this source yet</string>
@@ -321,8 +329,7 @@
     <string name="switch_sources">Choose Another Source</string>
     <string name="choose_download">Grant Download Folder Access</string>
     <string name="tasks">Download Tasks</string>
-    <string name="clear_lyrics">Keep lyrics and controls sharp</string>
-    <string name="background_shared">Shared by Home, Library and Manage. Now Playing has its own settings.</string>
+    <string name="background_shared">Applies to Home, Library, and Manage. Now Playing has its own blur setting.</string>
     <string name="cache_usage">Cached: %1$.1f MB</string>
     <string name="cache_small">Cached: &lt;0.1 MB</string>
     <string name="cache_reading">Checking cache…</string>
@@ -334,7 +341,7 @@
     <string name="cache_failed">Could not clear the playback cache. Try again.</string>
     <string name="fade_sleep">Fade out over the last 30 seconds, then pause</string>
     <string name="download_preferences">Download settings</string>
-    <string name="cache_tip">When you play music from a server, NightWave temporarily saves the parts you listen to. When space runs low, it removes the least recently played parts first. Turning this off clears the playback cache but keeps your downloads.</string>
+    <string name="cache_tip">NightWave caches the parts of songs you stream from a server. When space runs low, it clears the parts you haven’t played in the longest time. Turning this off clears the cache, not your downloads.</string>
     <string name="s_settings">Spotify Settings</string>
     <string name="s_account">Spotify Account</string>
     <string name="s_enable">Enable Spotify</string>
@@ -353,16 +360,18 @@
     <string name="s_end_ask">Sign out of Spotify?</string>
     <string name="s_disable">Disable</string>
     <string name="s_disable_ask">Disable Spotify?</string>
-    <string name="s_sync_favs">Sync Spotify Favorites</string>
-    <string name="s_help">Stop connecting and syncing on this device. Your authorization and cached library are kept so you can reconnect.</string>
-    <string name="s_cleanup">Remove Spotify authorization, cached library and search history on this device. Keep your Client ID.</string>
+    <string name="s_access_confirm">After you grant access, tap the heart again to confirm the change.</string>
+    <string name="s_continue_access">Continue to Spotify</string>
+    <string name="s_sync_favs">Allow NightWave to edit your Spotify library?</string>
+    <string name="s_help">NightWave will disconnect from Spotify and stop syncing on this device. You’ll stay signed in and keep your cached library.</string>
+    <string name="s_cleanup">Signing out clears your Spotify authorization, library cache, and search history on this device. Your Client ID stays saved.</string>
     <string name="s_play">Play</string>
     <string name="s_play_all">Play All</string>
+    <string name="spotify_shuffle_locked">Turn off shuffle to edit the queue.</string>
     <string name="s_shuffle">Shuffle</string>
     <string name="s_play_track">Play Song</string>
     <string name="s_more">Load More Albums</string>
     <string name="s_recent">Load Earlier Activity</string>
-    <string name="s_read">Read</string>
     <string name="s_refresh">Refresh</string>
     <string name="s_remove">Confirm Removal</string>
     <string name="s_filter">Filter %1$s</string>
@@ -381,7 +390,7 @@
     <string name="s_description">Description</string>
     <string name="s_no_history">No history yet</string>
     <string name="s_no_matches">No matches found</string>
-    <string name="s_unlike">Remove from Favorites</string>
+    <string name="s_unlike">Remove from Library</string>
     <string name="s_update">Updating library…</string>
     <string name="s_list">Playlist Name</string>
     <string name="s_select_cover">Choose Cover</string>
@@ -390,13 +399,14 @@
     <string name="service_spotify">Connect to your Spotify library</string>
     <string name="service_apple">Your Apple Music library</string>
     <string name="service_local_intro">Play your library</string>
-    <string name="service_help">Add or switch sources in Music Service.</string>
+    <string name="service_help">Add or switch sources in Manage Sources.</string>
     <string name="service_spotify_help">Play your Spotify playlists, liked songs, and saved albums.</string>
     <string name="service_qq_help">Play your liked songs and the playlists you created in QQ Music.</string>
     <string name="service_switch_to">Switch to %1$s</string>
     <string name="service_open_in">Open in %1$s</string>
     <string name="spotify_guide">How to get a Client ID</string>
     <string name="spotify_enter">Enter your Client ID</string>
+    <string name="spotify_id_format">Enter 32 characters using only a–f and 0–9.</string>
     <string name="spotify_valid">Valid format</string>
     <string name="spotify_guide_create">1. Create an app in the Spotify dashboard.</string>
     <string name="spotify_guide_redirect">2. Add this address to Redirect URIs and save.</string>
@@ -405,7 +415,7 @@
     <string name="qq_title">QQ Music</string>
     <string name="qq_intro">Sign in for your playlists and favorites</string>
     <string name="qq_short">Connect to your QQ Music library</string>
-    <string name="qq_voyage_methods">Phone number, QQ or WeChat QR code</string>
+    <string name="qq_voyage_methods">Sign in with your phone number or scan a QR code with QQ or WeChat.</string>
     <string name="qq_voyage_later">Sign in later</string>
     <string name="qq_voyage_preview">On first launch, sign in by phone or scan with QQ or WeChat. This preview keeps your current account.</string>
     <string name="qq_connect">Connect to QQ Music</string>
@@ -419,7 +429,7 @@
     <string name="qq_qq_scan">Scan with QQ and confirm the sign-in.</string>
     <string name="qq_wx_scan">Scan with WeChat and confirm the sign-in.</string>
     <string name="qq_connected">Connected</string>
-    <string name="qq_loaded">Loaded %1$d of %2$d tracks</string>
+    <string name="qq_loaded">Songs loaded: %1$d of %2$d</string>
     <string name="qq_reading">Loading tracks…</string>
     <string name="qq_track_error">Could not load the playlist. Try again.</string>
     <string name="qq_expired">Code expired. Choose a sign-in method again.</string>
@@ -427,7 +437,6 @@
     <string name="qq_failed">Could not sign in. Check your connection and retry.</string>
     <string name="qq_refresh">Refresh QQ Music library</string>
     <string name="qq_error_play">QQ Music cannot play this track. Check your subscription and connection.</string>
-    <string name="qq_read_error">Could not load the library. Try again.</string>
     <string name="qq_retry">Retry</string>
     <string name="qq_empty">No playlists found. Try refreshing your library.</string>
     <string name="qq_playlist">Playlist</string>
@@ -439,9 +448,8 @@
     <string name="qq_vip">QQ Music VIP</string>
     <string name="qq_super">Super VIP</string>
     <string name="qq_standard">No active membership reported</string>
-    <string name="qq_unknown">No confirmed membership details in this profile.</string>
+    <string name="qq_unknown">Couldn’t verify your QQ Music membership.</string>
     <string name="qq_lrc_load">Loading lyrics…</string>
-    <string name="qq_lrc_retry">Lyrics unavailable. Tap to retry.</string>
     <string name="qq_phone">Sign in with phone</string>
     <string name="qq_number">Mobile number</string>
     <string name="qq_number_hint">Use the mainland China number linked to QQ Music.</string>
@@ -455,7 +463,7 @@
     <string name="qq_challenge">Complete the security check in NightWave.</string>
     <string name="qq_repeat_check">QQ Music asked for verification again. Try a QR code or try again later.</string>
     <string name="qq_no_link">No supported verification link was provided. Return to sign-in options and scan a QR code instead.</string>
-    <string name="qq_retry_send">Verification was closed. No new text was requested.</string>
+    <string name="qq_retry_send">Verification closed. No new SMS code was requested.</string>
     <string name="qq_retry_login">Verification was closed. Sign-in is still pending.</string>
     <string name="qq_reopen_check">Reopen security check</string>
     <string name="qq_verify">Sign in</string>
@@ -494,7 +502,6 @@
     <string name="qq_report_close">Back to sign-in</string>
     <string name="qq_report_empty">No usable error message was found.</string>
     <string name="qq_report_private">An unrecognized message was withheld for privacy.</string>
-    <string name="qq_report_matched">Guidance is based on the service message.</string>
     <string name="qq_report_detail">Source: response details</string>
     <string name="qq_report_service">Source: login service</string>
     <string name="qq_report_response">Source: platform</string>
@@ -516,12 +523,18 @@
     <string name="qq_missing_session">The response did not include a usable sign-in session. Try a QR code.</string>
     <string name="qq_restore_error">NightWave couldn’t save the sign-in on this device.</string>
     <string name="qq_auth_error">Sign-in could not be completed. Try a QR code.</string>
-    <string name="effects_scope">These settings apply to local music, music servers and QQ Music. Spotify manages its own audio effects.</string>
-    <string name="effects_scope_with_apple">These settings apply to local music, music servers and QQ Music. Spotify and Apple Music manage their own audio effects.</string>
     <string name="up_current">Installed</string>
     <string name="up_saved_downloads">Verified. You can also open the APK in Downloads.</string>
     <string name="up_install">Install update</string>
     <string name="up_denied">Installation not allowed. Try again or open the saved APK.</string>
     <string name="up_install_failed">Could not open the installer. Open the saved APK manually.</string>
     <string name="up_history_empty">No release notes yet.</string>
+    <string name="metadata_title">Title</string>
+    <string name="chart_daily">Updated daily</string>
+    <string name="chart_weekly">Updated weekly</string>
+    <string name="downloads_entry">Downloads</string>
+    <string name="local_sources_entry">Manage Sources</string>
+    <string name="sort_playlists">Sort playlists</string>
+    <string name="playlist_ascending">Name (A–Z)</string>
+    <string name="playlist_descending">Name (Z–A)</string>
 </resources>

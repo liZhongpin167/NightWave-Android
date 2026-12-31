@@ -75,7 +75,8 @@ internal fun PlayerButton(
             Modifier.size(if(glass) size else size - 4.dp).graphicsLayer {
                 scaleX = 1f - (if(glass) 0f else .10f) * press.value
                 scaleY = scaleX
-            }.actionGlass(enabled = enabled, intensity = if (nested) .69f else 1f).drawBehind {
+            }.playerRefraction(press, enabled && glass)
+                .actionGlass(enabled = enabled, intensity = if (nested) .69f else 1f).drawBehind {
                 val fill=if(glass && !lightGlass && background==Color.Transparent) foreground.copy(alpha=.065f) else background
                 drawCircle(lerp(fill, foreground, if (nested) 0f else .14f * press.value))
                 if (focused) drawCircle(foreground, radius = this.size.minDimension / 2 - .5.dp.toPx(),

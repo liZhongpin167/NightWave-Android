@@ -25,6 +25,18 @@ import io.github.lizhongpin167.nightwave.provider.qq.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ensureActive
 
+// Only localize known provider cadence labels. Dates and other catalog text stay verbatim.
+internal fun chartFrequency(raw: String): Int? = when (raw.trim()) {
+    "每日更新" -> R.string.chart_daily
+    "每周更新" -> R.string.chart_weekly
+    else -> null
+}
+
+@Composable internal fun QqCard.chartRow(): CardRow {
+    val caption = chartFrequency(subtitle)?.let { word(it) } ?: subtitle
+    return CardRow(title, caption, "qq:chart:$id", cover)
+}
+
 @Composable internal fun qqDiscoveryTitle(kind: QqKind) = word(when (kind) {
     QqKind.DAILY -> R.string.qq_disc_daily
     QqKind.RADIO -> R.string.qq_disc_radio
@@ -214,7 +226,7 @@ private fun QqCard.updated(info: QqCard?) = if (info == null) this else info.cop
                 qqPlaylistKey(LocalCardPage.current, list.id.value)) { playlist(list) }
         }
         items(page.ranks, key = { "chart:" + it.id }) { rank ->
-            CatalogLine(CardRow(rank.title, rank.subtitle, "qq:chart:" + rank.id, rank.cover)) {
+            CatalogLine(rank.chartRow()) {
                 open(QqKind.RANK, rank)
             }
         }

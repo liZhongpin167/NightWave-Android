@@ -13,12 +13,17 @@ internal enum class MusicSource(val key: String, val title: String, val cover: I
     LOCAL("local", "我的音乐", R.drawable.local_tide, "听本地音乐，或连接您的服务器"),
     SPOTIFY("spotify", "Spotify", R.drawable.spotify_icon, "连接账号，收听歌单与收藏"),
     QQ("qqmusic", "QQ 音乐", R.drawable.qq_wave, "扫码登录，听收藏和歌单"),
+    KUGOU("kugou", "酷狗音乐", R.drawable.kg_tide, "搜索酷狗曲库"),
     APPLE("apple", "Apple Music", R.drawable.voyage_1, "授权后收听个人资料库中的歌曲");
 
     val mode get() = if (this == LOCAL) ListeningMode.LOCAL else ListeningMode.ONLINE
-    val usesLibraryPlayer get() = this == LOCAL || this == QQ
+    val usesLibraryPlayer get() = this == LOCAL || this == QQ || this == KUGOU
+    val selectable get() = when (this) {
+        APPLE -> appleEnabled
+        else -> true
+    }
     companion object {
-        val available get() = entries.filter { it != APPLE || appleEnabled }
+        val available get() = entries.filter { it.selectable }
         fun restore(mode: ListeningMode?, key: String?) = when (mode) {
             null -> null
             ListeningMode.LOCAL -> LOCAL

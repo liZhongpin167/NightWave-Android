@@ -8,9 +8,19 @@ import io.github.lizhongpin167.nightwave.R
 @Composable internal fun displayLabel(key:String):String = language().label(key)
 
 internal fun UiLanguage.label(key:String):String {
+    if (key == "歌词显示") return res.getString(R.string.lyrics_display)
+    io.github.lizhongpin167.nightwave.provider.kugou.KgProblem.parse(key)?.let {
+        return "$key · " + res.getString(it.label)
+    }
     if (current != Language.EN || key.none { it in '一'..'鿿' }) return key
     val id=when(key) {
         "QQ 音乐" -> R.string.qq_title
+        "酷狗音乐" -> R.string.kg_title
+        "酷狗音乐暂时无法播放这首歌" -> R.string.kg_error_play
+        "播放器准备中，请稍后重试" -> R.string.kg_not_ready
+        "请先登录酷狗音乐" -> R.string.kg_need_login
+        "暂不支持修改酷狗收藏" -> R.string.kg_likes_readonly
+        "搜索酷狗曲库" -> R.string.kg_search
         "扫码登录，听收藏和歌单" -> R.string.qq_intro
         "QQ 音乐暂时无法播放这首歌，请检查账号权益或网络" -> R.string.qq_error_play
         "语言" -> R.string.language
@@ -68,7 +78,7 @@ internal fun UiLanguage.label(key:String):String {
         "下载目录" -> R.string.download_path
         "播放缓存" -> R.string.cache
         "播放与下载" -> R.string.playback_downloads
-        "歌词显示" -> R.string.lyrics_display
+        CACHE_DOWNLOAD_ROUTE -> R.string.routes13_cache_downloads
         "音质" -> R.string.quality
         "睡眠定时" -> R.string.sleep_timer
         "夜航漫游" -> R.string.drift
@@ -108,7 +118,9 @@ internal fun UiLanguage.label(key:String):String {
         "背景不透明度" -> R.string.bg_opacity
         "封面背景模糊" -> R.string.cover_blur
         "轻弹入" -> R.string.pop
-        "播放衔接与音效" -> R.string.playback_sound
+        SOUND_ROUTE -> R.string.playback_sound
+        LIKE_SYNC_ROUTE -> R.string.like_sync
+        MIGRATION_ROUTE -> R.string.migration_title
         "预加载下一首" -> R.string.preload
         "交叉淡化" -> R.string.crossfade
         "淡入淡出" -> R.string.fade

@@ -60,10 +60,13 @@ private fun updateResponse(start: HttpUrl): Response {
 
 internal class UpdateClient(private val app: Application) : AndroidViewModel(app) {
     private val prefs = app.getSharedPreferences("nightwave_updates", 0)
-    var lane by mutableStateOf(UpdateLane.entries.firstOrNull { it.name == prefs.getString("lane", null) }
-        ?: if (BuildConfig.BETA || (BuildConfig.PUBLIC_BETA && !BuildConfig.FORMAL_TRIAL))
-            UpdateLane.BETA else UpdateLane.STABLE)
+    private val savedLane = prefs.getString("lane", null)
+    var lane by mutableStateOf(restoredUpdateLane(savedLane,
+        BuildConfig.BETA || (BuildConfig.PUBLIC_BETA && !BuildConfig.FORMAL_TRIAL)))
         private set
+    init {
+        if (savedLane == UpdateLane.NIGHTLY.name) prefs.edit().putString("lane", lane.name).apply()
+    }
     var auto by mutableStateOf(prefs.getBoolean("auto", true))
         private set
     var wifi by mutableStateOf(prefs.getBoolean("wifi", true))
@@ -96,7 +99,7 @@ internal class UpdateClient(private val app: Application) : AndroidViewModel(app
     }
 
     fun choose(value: UpdateLane) {
-        if (busy) return
+        if (busy || value !in selectableUpdateLanes) return
         lane = value
         failedAt = 0L
         prefs.edit().putString("lane", value.name).apply()

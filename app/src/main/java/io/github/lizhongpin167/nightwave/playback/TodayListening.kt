@@ -3,6 +3,7 @@ package io.github.lizhongpin167.nightwave.playback
 import android.content.Context
 import android.os.SystemClock
 import android.util.Log
+import io.github.lizhongpin167.nightwave.NightWaveApp
 import io.github.lizhongpin167.nightwave.data.Track
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
@@ -20,7 +21,7 @@ import java.time.ZoneId
 import java.time.ZonedDateTime
 
 /** Process-wide clock shared by the players and the local listening page. */
-internal class TodayListening private constructor(app: Context) {
+internal class TodayListening private constructor(private val app: Context) {
     companion object {
         @Volatile private var instance: TodayListening? = null
         fun get(context: Context): TodayListening = instance ?: synchronized(this) {
@@ -81,7 +82,11 @@ internal class TodayListening private constructor(app: Context) {
     fun update(owner: Any, sourceId: String, id: String, title: String, artist: String, playing: Boolean,
                spotifyArt: SpotifyListeningArt? = null) {
         if (!playing || sourceId.isBlank() || id.isBlank()) stop(owner)
-        else send(owner, ListeningTrack(sourceId, id, title, artist, spotifyArt))
+        else if (sourceId.startsWith("kugou:")) {
+            val player = (app as? NightWaveApp)?.kugou ?: return stop(owner)
+            val details = player.details(id) ?: return stop(owner)
+            send(owner, kgListeningTrack(sourceId, id, title, artist, details, player.owner()))
+        } else send(owner, ListeningTrack(sourceId, id, title, artist, spotifyArt))
     }
 
     fun update(owner: Any, track: Track?, playing: Boolean) {
@@ -112,9 +117,11 @@ internal class ListeningDayFile(private val file: File) {
                     val last = row.getLong("lastPlayedAtMs")
                     if (!digest.matches(key) || !seen.add(key) || duration !in 1L..last)
                         throw JSONException("Invalid listening entry")
-                    ListeningSong(key, listeningSource(row.getString("sourceId")),
+                    val source = listeningSource(row.getString("sourceId"))
+                    ListeningSong(key, source,
                         row.getString("title").listeningLabel("未命名歌曲"),
-                        row.getString("artist").listeningLabel("未知歌手"), duration, last)
+                        row.getString("artist").listeningLabel("未知歌手"), duration, last,
+                        kugouArt = if (source == "kugou") readKgListeningArt(row) else null)
                 }
                 return ListeningDay(date, songs)
             }
@@ -132,9 +139,11 @@ internal class ListeningDayFile(private val file: File) {
         }
         val rows = JSONArray()
         for (song in day.songs) {
-            rows.put(JSONObject().put("key", song.key).put("sourceId", listeningSource(song.sourceId))
+            val row = JSONObject().put("key", song.key).put("sourceId", listeningSource(song.sourceId))
                 .put("title", song.title).put("artist", song.artist)
-                .put("listenedMs", song.listenedMs).put("lastPlayedAtMs", song.lastPlayedAtMs))
+                .put("listenedMs", song.listenedMs).put("lastPlayedAtMs", song.lastPlayedAtMs)
+            if (song.sourceId == "kugou") song.kugouArt?.writeHint(row)
+            rows.put(row)
         }
         try {
             pending.writeText(JSONObject().put("date", day.date.toString()).put("songs", rows).toString())

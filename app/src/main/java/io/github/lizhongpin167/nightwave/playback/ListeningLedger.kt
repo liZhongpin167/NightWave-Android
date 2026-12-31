@@ -15,7 +15,8 @@ internal data class ListeningSong(
     val artist: String,
     val listenedMs: Long,
     val lastPlayedAtMs: Long,
-    val spotifyArt: SpotifyListeningArt? = null
+    val spotifyArt: SpotifyListeningArt? = null,
+    val kugouArt: KgListeningArt? = null
 )
 
 internal data class ListeningDay(val date: LocalDate, val songs: List<ListeningSong> = emptyList()) {
@@ -25,7 +26,7 @@ internal data class ListeningDay(val date: LocalDate, val songs: List<ListeningS
 
 // The real source ID is used only in the digest. Never expose an account or server ID as a label.
 internal fun listeningSource(sourceId: String): String = when (val kind = sourceId.substringBefore(':')) {
-    "qqmusic", "spotify", "local", "apple", "js" -> kind
+    "qqmusic", "spotify", "local", "apple", "js", "kugou" -> kind
     else -> "server"
 }
 
@@ -38,7 +39,9 @@ internal fun String.listeningLabel(fallback: String) = trim().take(256)
 
 // Only this small projection crosses the player boundary, never a Track, path or provider payload.
 internal data class ListeningTrack(val sourceId: String, val id: String, val title: String, val artist: String,
-                                   val spotifyArt: SpotifyListeningArt? = null) {
+                                   val spotifyArt: SpotifyListeningArt? = null,
+                                   val kugouArt: KgListeningArt? = null,
+                                   val legacyKey: String? = null) {
     fun entry() = ListeningSong(
         key = trackId(sourceId, id),
         sourceId = listeningSource(sourceId),
@@ -46,7 +49,8 @@ internal data class ListeningTrack(val sourceId: String, val id: String, val tit
         artist = artist.listeningLabel("未知歌手"),
         listenedMs = 0,
         lastPlayedAtMs = 0,
-        spotifyArt = spotifyArt
+        spotifyArt = spotifyArt,
+        kugouArt = kugouArt
     )
 }
 
@@ -79,14 +83,28 @@ internal class ListeningLedger(initial: ListeningDay) {
         val active = current
         if (active != null && delta > 0) {
             val songs = day.songs
-            val before = songs.firstOrNull { it.key == active.key }?.listenedMs ?: 0L
-            val updated = active.copy(listenedMs = before + delta, lastPlayedAtMs = wallMs)
+            val before = songs.firstOrNull { it.key == active.key }
+            val updated = active.copy(listenedMs = (before?.listenedMs ?: 0L) + delta, lastPlayedAtMs = wallMs,
+                kugouArt = active.kugouArt?.withFallback(before?.kugouArt))
             day = ListeningDay(date, listOf(updated) + songs.filterNot { it.key == active.key })
         }
 
         // A delayed pause/destroy from another engine must not stop the new owner.
         if (sender == null || (track == null && sender !== owner)) return rolled
         current = track?.entry()
+        // KG12 stored a digest of the temporary Media3 queue id as a "server" song.
+        // Only an exact old queue key is evidence; never infer an origin from a title.
+        val next = current
+        if (next?.sourceId == "kugou" && track?.legacyKey != null) {
+            val previous = day.songs.firstOrNull { it.sourceId == "server" && it.key == track.legacyKey }
+            if (previous != null) {
+                val same = day.songs.firstOrNull { it.key == next.key }
+                val merged = next.copy(listenedMs = previous.listenedMs + (same?.listenedMs ?: 0L),
+                    lastPlayedAtMs = maxOf(previous.lastPlayedAtMs, same?.lastPlayedAtMs ?: 0L))
+                day = ListeningDay(date, (day.songs.filterNot { it == previous || it == same } + merged)
+                    .sortedByDescending { it.lastPlayedAtMs })
+            }
+        }
         owner = if (current == null) null else sender
         return rolled || active?.key != current?.key
     }

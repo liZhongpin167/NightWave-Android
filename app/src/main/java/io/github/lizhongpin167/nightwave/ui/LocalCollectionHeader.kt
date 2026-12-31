@@ -74,8 +74,10 @@ internal fun localCollectionDownloads(tracks: List<Track>, sources: List<Source>
                 val primary: @Composable (Modifier) -> Unit = { button ->
                     NightButton(play, button.heightIn(min = 48.dp), enabled = enabled,
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)) {
-                        Icon(Icons.Default.PlayArrow, null, Modifier.size(22.dp))
-                        Spacer(Modifier.width(5.dp))
+                        if (LocalMiuix.current) {
+                            Icon(Icons.Default.PlayArrow, null, Modifier.size(22.dp))
+                            Spacer(Modifier.width(5.dp))
+                        }
                         Text(word(R.string.s_play_all), fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }

@@ -1,0 +1,7 @@
+
+MusicOne / HGODLK and contributors — GPL-3.0
+https://github.com/HGODLK/MusicOne/commit/aaac6059fa8ba79783254f6f4959a0df2c173ec8
+NightWave 1.2.0 uses the MusicOne source SDK and KuGou data adapter.
+NightWave owns the UI, session, authorization checks and paging. No plugin DEX is loaded.
+See THIRD_PARTY_NOTICES.md in the corresponding source for the changes and input hash.
+The complete upstream GPL-3.0 text is included in assets/licenses/MusicOne-GPL-3.0.txt.

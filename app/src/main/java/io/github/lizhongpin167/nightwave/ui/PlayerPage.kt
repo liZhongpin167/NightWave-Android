@@ -1,8 +1,14 @@
 package io.github.lizhongpin167.nightwave.ui
 
-import androidx.core.content.edit
+import io.github.lizhongpin167.nightwave.unified.LocalMixedQueue
+import io.github.lizhongpin167.nightwave.unified.UnifiedQueueSheet
+
 import androidx.compose.animation.*
 import io.github.lizhongpin167.nightwave.R
+import io.github.lizhongpin167.nightwave.NightWaveApp
+import io.github.lizhongpin167.nightwave.lyrics.LyricResult
+import io.github.lizhongpin167.nightwave.lyrics.lyricContent
+import io.github.lizhongpin167.nightwave.lyrics.lyricImportRevision
 import io.github.lizhongpin167.nightwave.provider.qq.QQ_PREFIX
 import io.github.lizhongpin167.nightwave.provider.qq.qqRefs
 import androidx.compose.animation.core.*
@@ -83,13 +89,17 @@ internal class PlayerLinks(
     foreground:Color=MaterialTheme.colorScheme.onBackground, iconSize:Dp=24.dp,
     links: PlayerLinks? = null
 ) {
+    val mixed = LocalMixedQueue.current?.takeIf { it.controls(model, state.id) }
     val step = state.playbackStep(forward)
-    val restart = step == PlaybackStep.RESTART
-    val enabled = step != null
+    val restart = mixed == null && step == PlaybackStep.RESTART
+    val enabled = mixed != null || step != null
     if (!enabled && state.remoteLabel==null) return
     val label=when { forward -> "下一首"; restart -> "从头播放本曲"; else -> "上一首" }
     PlayerButton(if(forward) WaveIcons.SkipNext else WaveIcons.SkipPrevious, label, motion, {
-        step?.invoke(model)
+        if (mixed == null) step?.invoke(model)
+        else if (mixed.controls(model, state.id)) {
+            if (forward) mixed.next() else mixed.previous()
+        }
     }, foreground=if(enabled) foreground else foreground.copy(alpha=.38f),
         iconSize=iconSize,enabled=enabled, transport = if (!enabled) null else
             links?.button(if (forward) TransportRole.NEXT else TransportRole.PREVIOUS, iconSize / 48.dp, restart))
@@ -98,17 +108,22 @@ internal class PlayerLinks(
 /** Never expose a play command on a read-only route, including in focus and mini layouts. */
 @Composable internal fun PlaybackToggle(
     state: Playing, model: PlayerPort, motion: Boolean, background: Color, foreground: Color,
-    size: Dp = 48.dp, iconSize: Dp = 24.dp, links: PlayerLinks? = null
+    size: Dp = 48.dp, iconSize: Dp = 24.dp, links: PlayerLinks? = null,
+    glassInk: Color = MaterialTheme.colorScheme.onBackground
 ) {
     val devices = model.actions.devices
+    // Both endpoints of the transition must match the adjacent skip controls.
+    val glass = !LocalMiuix.current
+    val face = if (glass) Color.Transparent else background
+    val ink = if (glass) glassInk else foreground
     when {
         state.capabilities.canToggle -> PlayerButton(
             if (state.playRequested) WaveIcons.Pause else WaveIcons.PlayArrow,
             if (state.playRequested) "暂停" else "播放", motion, model::toggle,
-            background = background, foreground = foreground, size = size, iconSize = iconSize,
+            background = face, foreground = ink, size = size, iconSize = iconSize,
             transport = links?.button(TransportRole.PLAY, iconSize / size))
         devices != null -> PlayerButton(Icons.Default.Devices, "选择播放设备", motion, devices,
-            background = background, foreground = foreground, size = size, iconSize = iconSize)
+            background = face, foreground = ink, size = size, iconSize = iconSize)
         else -> Spacer(Modifier.size(size))
     }
 }
@@ -152,7 +167,7 @@ internal class PlayerLinks(
             val controls: @Composable () -> Unit = {
                 if (rail != Rail.Bottom) PlayerStep(state,model,appearance.motion,false,links=links)
                 PlaybackToggle(state, model, appearance.motion,
-                    scheme.primary.copy(alpha = if (isLightGlass()) .07f else .16f), scheme.primary, links = links)
+                    scheme.primary.copy(alpha = .16f), scheme.primary, links = links)
                 if (rail == Rail.Bottom && (state.capabilities.canNext || state.remoteLabel != null))
                     Spacer(Modifier.width(8.dp))
                 PlayerStep(state,model,appearance.motion,true,links=links)
@@ -224,12 +239,27 @@ internal fun playerControlFit(width: Float, height: Float, wide: Boolean, hidden
     val actions = model.actions
     val qqHub = LocalQqHub.current?.takeIf { it.gateway.owner == track.sourceId }
     val refs = remember(track.metadataKey, track.sourceId) { track.qqRefs() }
-    val openArtist = when {
+    val kgMore = io.github.lizhongpin167.nightwave.provider.kugou.LocalKgExplorer.current
+    val kgSong = if (track.sourceId.startsWith("kugou:")) (model as? PlayerModel)?.app?.kugou?.details(track.id) else null
+    if (active && com.musicone.source.kugou.Kg19Directory.diagnostics && model is PlayerModel) {
+        LaunchedEffect(track.id, qqHub, kgSong != null) {
+            val kind = when {
+                track.providerManaged -> "qq"
+                kgSong != null -> "kg"
+                else -> "other"
+            }
+            com.musicone.source.kugou.Kg19Directory.note("directory player=$kind qqHost=" + (qqHub != null) +
+                " kgHost=" + (kgMore != null))
+        }
+    }
+    val openArtist: ((Track) -> Unit)? = when {
+        kgSong != null && kgMore != null -> { _ -> kgMore.artist(kgSong) }
         qqHub != null && refs.artists.isNotEmpty() -> qqHub::artists
         track.providerManaged -> null
         else -> actions.artist
     }
-    val ownsQueue = state.queueOwner == QueueOwner.NIGHTWAVE && queue != null
+    val mixed = LocalMixedQueue.current?.takeIf { it.controls(model, state.id) }
+    val ownsQueue = mixed != null || (state.queueOwner == QueueOwner.NIGHTWAVE && queue != null)
     val openQueue: (() -> Unit)? = when {
         ownsQueue -> ({ queueOpen = !queueOpen })
         state.queueOwner == QueueOwner.REMOTE_DEVICE || state.queueOwner == QueueOwner.PROVIDER -> actions.remoteQueue
@@ -275,18 +305,19 @@ internal fun playerControlFit(width: Float, height: Float, wide: Boolean, hidden
                     }
                 }, contentAlignment = artAlignment) {
                     val artShape = RoundedCornerShape(26.dp)
-                    val actionLabel = when {
-                        actions.lyrics -> "显示歌词"
-                        openQueue != null -> "打开$queueLabel"
-                        actions.devices != null -> "选择播放设备"
-                        else -> "收起播放页"
+                    val tap = actions.coverTap(openQueue != null)
+                    val actionLabel = when (tap) {
+                        CoverTap.LYRICS -> "显示歌词"
+                        CoverTap.QUEUE -> "打开$queueLabel"
+                        CoverTap.DEVICES -> "选择播放设备"
+                        CoverTap.CLOSE -> "收起播放页"
                     }
                     InteractiveArtwork(appearance.motion, {
-                        when {
-                            actions.lyrics -> showLyrics = true
-                            openQueue != null -> openQueue()
-                            actions.devices != null -> actions.devices.invoke()
-                            else -> close()
+                        when (tap) {
+                            CoverTap.LYRICS -> showLyrics = true
+                            CoverTap.QUEUE -> openQueue?.invoke()
+                            CoverTap.DEVICES -> actions.devices?.invoke()
+                            CoverTap.CLOSE -> close()
                         }
                     }, actionLabel, Modifier.size(artSize).then(links.cover), links.tilt,
                         player = model.takeIf {
@@ -313,7 +344,8 @@ internal fun playerControlFit(width: Float, height: Float, wide: Boolean, hidden
                     }
                 }.waveClick { showLyrics = false }) {
                     key(track.id) {
-                        PlayerLyrics(track, appearance, model, coverAccent ?: accent, state.capabilities.canSeek, blend)
+                        PlayerLyrics(track, appearance, model, coverAccent ?: accent, state.capabilities.canSeek, blend,
+                            active && showLyrics && !queueOpen && state.id == track.id)
                     }
                 }
             }
@@ -337,9 +369,6 @@ internal fun playerControlFit(width: Float, height: Float, wide: Boolean, hidden
                 .78f to scheme.onSurface.copy(alpha = .22f),
                 1f to Color.White.copy(alpha = .62f)
             ), controlShape)
-        // PlayerButton paints its fill over actionGlass; an opaque primary
-        // would hide both the lens and its rim. Leave device handoff unchanged.
-        val glassPlay = monoGlass && state.capabilities.canToggle
         val compact = fit.short
         val spacious = fit.phoneWide && fit.height >= 224f
         val artistStyle = MaterialTheme.typography.bodyMedium
@@ -362,19 +391,12 @@ internal fun playerControlFit(width: Float, height: Float, wide: Boolean, hidden
                             modifier = if (openArtist != null && track.artist.isNotBlank())
                                 Modifier.waveClick("查看歌手") { openArtist.invoke(track) } else Modifier)
                     }
-                    if (qqHub != null && (track.metadataKey.substringBefore('|').toLongOrNull() ?: 0L) > 0L) {
-                        val qqState by qqHub.vm.screen.collectAsStateWithLifecycle()
-                        if (qqState.shelf.lists.any { it.dirId == 201 }) {
-                            val liked = qqState.likeStatus(track)
-                            val icon = when (liked) {
-                                true -> WaveIcons.Favorite
-                                false -> WaveIcons.FavoriteBorder
-                                null -> WaveIcons.FavoritePending
-                            }
-                            PlayerButton(icon, word(if (liked == null) R.string.qq_like_unknown else R.string.q4_heart),
-                                appearance.motion, { if (!qqState.writing) qqHub.prompt = QqPrompt.Like(track) },
-                                trackKey = track.id, background = quietFill, foreground = if (liked == true) accent else muted,
-                                modifier = links.transport.then(links.landing(1f, .46f)))
+                    if (track.providerManaged && model is PlayerModel) {
+                        QqPlayerHeart(track, model, qqHub, appearance.motion, quietFill, accent, muted,
+                            links.transport.then(links.landing(1f, .46f)))
+                    } else if (kgSong != null && model is PlayerModel) {
+                        Box(links.transport.then(links.landing(1f, .46f))) {
+                            io.github.lizhongpin167.nightwave.provider.kugou.KgHeart(kgSong, model.app.likeSync)
                         }
                     } else if(actions.favorite != null && !track.providerManaged) PlayerButton(if (track.favorite) WaveIcons.Favorite else WaveIcons.FavoriteBorder,
                         if (track.favorite) "取消收藏" else "收藏", appearance.motion, { actions.favorite.invoke(track) },
@@ -423,22 +445,15 @@ internal fun playerControlFit(width: Float, height: Float, wide: Boolean, hidden
                 horizontalArrangement = if (fit.separateActions) Arrangement.SpaceEvenly else Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically) {
                 if (!fit.separateActions) modeAction()
-                if (state.capabilities.canPrevious || state.remoteLabel!=null)
+                if (mixed != null || state.capabilities.canPrevious || state.remoteLabel!=null)
                     PlayerStep(state,model,appearance.motion,false,iconSize=29.dp,links=links)
                 else Spacer(Modifier.size(48.dp))
                 PlaybackToggle(state, model, appearance.motion,
-                    background = when {
-                        glassPlay -> scheme.primary.copy(alpha = if (light) .20f else .15f)
-                        transparent -> selectedFill
-                        else -> scheme.primary
-                    },
-                    foreground = when {
-                        glassPlay -> scheme.onBackground
-                        transparent -> accent
-                        else -> scheme.onPrimary
-                    }, size = fit.playSize.dp,
-                    iconSize = if (fit.playSize < 60f) 27.dp else 32.dp, links = links)
-                if (state.capabilities.canNext || state.remoteLabel!=null)
+                    background = if (transparent) selectedFill else scheme.primary,
+                    foreground = if (transparent) accent else scheme.onPrimary,
+                    size = if (LocalMiuix.current) fit.playSize.dp else 48.dp,
+                    iconSize = if (!LocalMiuix.current) 29.dp else if (fit.playSize < 60f) 27.dp else 32.dp, links = links)
+                if (mixed != null || state.capabilities.canNext || state.remoteLabel!=null)
                     PlayerStep(state,model,appearance.motion,true,iconSize=29.dp,links=links)
                 else Spacer(Modifier.size(48.dp))
                 if (!fit.separateActions) queueAction()
@@ -507,11 +522,11 @@ internal fun playerControlFit(width: Float, height: Float, wide: Boolean, hidden
                 verticalArrangement = Arrangement.spacedBy(if (floating) -headerHeight else 0.dp)) {
                 Box(Modifier.fillMaxWidth().then(links.header)) {
                     Box(Modifier.fillMaxWidth().then(chrome.header), contentAlignment = Alignment.Center) {
-                        // Reserve the same space at both ends, even with two actions on the right.
+                        // Spotify keeps the device control alongside the lyrics toggle.
                         if (actions.devices != null) {
-                            val inset = if (onFocus != null) 104.dp else 48.dp
+                            val inset = 48.dp + (if (onFocus != null) 56.dp else 0.dp) + (if (actions.lyrics) 56.dp else 0.dp)
                             val origin = if (state.standbyLabel==null) actions.origin?.invoke(track) else null
-                            Column(Modifier.padding(horizontal = inset).fillMaxWidth(),
+                            Column(Modifier.padding(start = if (actions.lyrics) 56.dp else inset, end = inset).fillMaxWidth(),
                                 horizontalAlignment = Alignment.CenterHorizontally) {
                                 Text(origin?.let { displayLabel("来自 ")+it.label+"  ›" } ?: state.standbyLabel?.let { displayLabel(it) } ?: actions.source,
                                     (if (origin != null) Modifier.waveClick("查看播放来源", origin.open) else Modifier).padding(vertical=3.dp),
@@ -532,7 +547,8 @@ internal fun playerControlFit(width: Float, height: Float, wide: Boolean, hidden
                             if (actions.devices != null) {
                                 PlayerButton(Icons.Default.Devices, "切换播放设备", appearance.motion, actions.devices,
                                     background = quietFill, foreground = accent)
-                            } else if (actions.lyrics) {
+                            }
+                            if (actions.lyrics) {
                                 PlayerButton(if (showLyrics) WaveIcons.Album else WaveIcons.Lyrics,
                                     if (showLyrics) (if(appearance.hideArt) "隐藏歌词" else "显示封面") else "显示歌词",
                                     appearance.motion, { showLyrics = !showLyrics },
@@ -581,7 +597,7 @@ internal fun playerControlFit(width: Float, height: Float, wide: Boolean, hidden
                 }
             }
         }
-        if (queue != null && active && ownsQueue && present) {
+        if ((mixed != null || queue != null) && active && ownsQueue && present) {
             // The wide rail makes room for itself. On a small screen the same glass
             // panel floats above the player, without resizing the cover or transport.
             if (!split) Box(Modifier.matchParentSize().graphicsLayer { alpha = slide.value }
@@ -599,7 +615,8 @@ internal fun playerControlFit(width: Float, height: Float, wide: Boolean, hidden
                 .pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } }) {
                 CompositionLocalProvider(LocalInlineQueue provides true) {
                     visits.SaveableStateProvider("queue") {
-                        queue { queueOpen = false }
+                        if (mixed != null) UnifiedQueueSheet(mixed) { queueOpen = false }
+                        else queue?.invoke { queueOpen = false }
                     }
                 }
             }
@@ -683,6 +700,8 @@ internal class PendingScrub(val target: Long) {
                 .graphicsLayer { alpha = 1f - lift.value }, contentAlignment = Alignment.Center) {
                 if (track.sourceId.startsWith(QQ_PREFIX)) {
                     QqQualityChip(track)
+                } else if (track.sourceId.startsWith("kugou:")) {
+                    KgQualityChip(track)
                 } else {
                     val label = listOfNotNull(cache, track.format.ifBlank { track.album }.takeIf { it.isNotBlank() })
                         .joinToString(" · ")
@@ -704,77 +723,90 @@ internal class PendingScrub(val target: Long) {
     }
 }
 @Composable private fun PlayerLyrics(track: Track, appearance: Appearance, model: PlayerPort, accent: Color,
-                                    canSeek: Boolean, reveal: androidx.compose.runtime.State<Float>? = null) {
-    val account = (model as? PlayerModel)?.app?.qqMusic
-    val online = account != null && track.sourceId.startsWith(QQ_PREFIX) && track.lyrics.isBlank()
+                                    canSeek: Boolean, reveal: androidx.compose.runtime.State<Float>?, active: Boolean) {
+    val app = androidx.compose.ui.platform.LocalContext.current.applicationContext as? NightWaveApp
+    val options = rememberLyricDisplay()
+    val allowPrivate = options.includePrivate
+    val crossPlatform = options.crossPlatform
+    val preferTranslation = options.translation && crossPlatform
     var attempt by remember(track.id) { mutableIntStateOf(0) }
-    var lyricText by remember(track.id, track.lyrics) { mutableStateOf(track.lyrics) }
-    var loading by remember(track.id, online) { mutableStateOf(online) }
-    var failed by remember(track.id, online) { mutableStateOf(false) }
-    LaunchedEffect(track.id, online, attempt) {
-        lyricText = track.lyrics
-        if (online) {
-            failed = false
-            loading = true
-            try {
-                lyricText = requireNotNull(account).lyrics(track)
-            }
-            catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
-            catch (_: Exception) { failed = true }
-            finally { loading = false }
+    val importRevision by lyricImportRevision.collectAsStateWithLifecycle()
+    // Never present a stale lyric/translation while the new recording is resolving.
+    val result by key(track.id, track.sourceId, track.remoteId, track.title, track.artist, track.album,
+        track.duration, track.lyrics, track.path, track.size, track.modified, track.scan.takeIf { track.modified == 0L },
+        importRevision, attempt, allowPrivate, crossPlatform, preferTranslation) {
+        produceState<LyricResult?>(null) {
+            value = try {
+                if (app != null) app.lyricResolver.lookup(track, allowPrivate, crossPlatform,
+                    preferTranslated = preferTranslation, localImport = app.savedLocalLyrics(track))
+                else lyricContent(track.lyrics)
+            } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
+            catch (_: Exception) { LyricResult.Unavailable }
         }
     }
-    val input = lyricText
-    // Discard the previous parse immediately, before the new track or layer data is displayed.
-    val parsed by key(input) {
-        produceState<List<LyricLine>?>(null) {
-            value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { Lyrics.parse(input) }
-        }
+    ImportedLyrics22(track, result) { selected, importer ->
+        ResolvedPlayerLyrics(track, selected, options, model, appearance, accent, canSeek, reveal, active, importer) { attempt++ }
     }
-    val lines = parsed.orEmpty()
-    if (lines.isEmpty()) {
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            when {
-                loading || parsed == null -> Text(word(R.string.qq_lrc_load), fontSize = 17.sp)
-                failed -> WaveTextButton({ attempt++ }) { Text(word(R.string.qq_lrc_retry)) }
-                else -> StillLyricText(androidx.compose.ui.text.AnnotatedString(
-                    Lyrics.original(input).trim().ifBlank { displayLabel("暂未读取到歌词") }))
-            }
-        }
-        return
-    }
+}
 
-    val coarse by model.position.collectAsStateWithLifecycle()
-    val owner = androidx.lifecycle.compose.LocalLifecycleOwner.current
-    val local = model as? PlayerModel
-    val fine by produceState<Long?>(null, owner, model, lines) {
-        if (local != null && lines.any { it.words.isNotEmpty() }) {
-            owner.lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
-                try {
-                    while (true) {
-                        val player = local.controller
-                        value = if (player?.isPlaying == true && player.currentMediaItem?.mediaId == track.id)
-                            player.currentPosition.coerceAtLeast(0L) else null
-                        kotlinx.coroutines.delay(if (value == null) 160L else 35L)
+@Composable private fun ResolvedPlayerLyrics(
+    track: Track, result: LyricResult?, options: LyricDisplay, model: PlayerPort, appearance: Appearance,
+    accent: Color, canSeek: Boolean, reveal: State<Float>?, active: Boolean, importer: (@Composable () -> Unit)?, retry: () -> Unit
+) {
+    AiLyricLayer(track, result, options, active) { current ->
+        val lines = (current as? LyricResult.Found)?.lines.orEmpty()
+        if (lines.isEmpty()) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                when (current) {
+                    null -> Text(word(R.string.qq_lrc_load), fontSize = 17.sp)
+                    LyricResult.None -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(word(R.string.lyric_none), fontSize = 17.sp, modifier = Modifier.testTag("lyrics-empty"))
+                        importer?.invoke()
                     }
-                } finally { value = null }
+                    LyricResult.Unavailable -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(word(R.string.lyric_unavailable), fontSize = 16.sp)
+                        WaveTextButton(retry) { Text(word(R.string.qq_retry)) }
+                        importer?.invoke()
+                    }
+                    is LyricResult.Found -> StillLyricText(androidx.compose.ui.text.AnnotatedString(current.plain),
+                        if (options.dense) options.denseSize else null)
+                }
+            }
+            return@AiLyricLayer
+        }
+
+        val coarse by model.position.collectAsStateWithLifecycle()
+        val owner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+        val local = model as? PlayerModel
+        val fine = produceState<Long?>(null, owner, model, result, track.id) {
+            if (local != null && hasLyricTimeline(lines)) {
+                owner.lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
+                    try {
+                        while (true) {
+                            val player = local.controller
+                            value = if (player?.isPlaying == true && player.currentMediaItem?.mediaId == track.id)
+                                player.currentPosition.coerceAtLeast(0L) else null
+                            if (value == null) kotlinx.coroutines.delay(120L) else withFrameNanos { }
+                        }
+                    } finally { value = null }
+                }
             }
         }
-    }
-    key(track.id, input) {
-        TideLyrics(lines, fine ?: coarse, track.duration, appearance, accent, canSeek, reveal) { model.seek(it) }
+        key(track.id, result) {
+            TideLyrics(lines, coarse, track.duration, appearance, accent, canSeek, reveal, fine) { model.seek(it) }
+        }
     }
 }
 
 // A notice is not a one-row scrolling timeline. Keep long, untimed text readable
 // without installing a browse gesture or a seek action on a short message.
-@Composable private fun StillLyricText(text: androidx.compose.ui.text.AnnotatedString) {
+@Composable private fun StillLyricText(text: androidx.compose.ui.text.AnnotatedString, denseSize: Int?) {
     BoxWithConstraints(Modifier.fillMaxSize().padding(horizontal = 14.dp), contentAlignment = Alignment.Center) {
-        var overflow by remember(text.text, maxWidth, maxHeight, androidx.compose.ui.platform.LocalDensity.current) {
+        var overflow by remember(text.text, denseSize, maxWidth, maxHeight, androidx.compose.ui.platform.LocalDensity.current) {
             mutableStateOf(false)
         }
         val scroll = if (overflow) Modifier.verticalScroll(rememberScrollState()) else Modifier
-        Text(text, scroll, fontSize = 18.sp, lineHeight = 30.sp,
+        Text(text, scroll, fontSize = (denseSize ?: 18).sp, lineHeight = if (denseSize == null) 30.sp else (denseSize * 1.35f).sp,
             textAlign = androidx.compose.ui.text.style.TextAlign.Center,
             onTextLayout = { if (it.didOverflowHeight) overflow = true })
     }
@@ -792,32 +824,37 @@ private fun transparentEdgeBlur(radius: Float): androidx.compose.ui.graphics.Ren
 
 @Composable internal fun TideLyrics(lines: List<LyricLine>, position: Long, duration: Long,
     appearance: Appearance, accent: Color, canSeek: Boolean, reveal: androidx.compose.runtime.State<Float>? = null,
-    seek: (Long) -> Unit) {
-    val lyricPosition = position + appearance.lyricOffset
+    fine: State<Long?>? = null, seek: (Long) -> Unit) {
+    val coarse = rememberUpdatedState(position)
+    val lyricClock = remember(fine, appearance.lyricOffset) {
+        { (fine?.value ?: coarse.value) + appearance.lyricOffset }
+    }
     val timeline = remember(lines) { hasLyricTimeline(lines) }
-    val active = Lyrics.active(lines, lyricPosition)
+    val active by remember(lines, lyricClock) { derivedStateOf { Lyrics.active(lines, lyricClock()) } }
     val timing = LocalNightMotion.current
     val textColor = MaterialTheme.colorScheme.onBackground
-    val glowRadius = with(androidx.compose.ui.platform.LocalDensity.current) { 5.dp.toPx() }
-    val scroll = rememberLazyListState(initialFirstVisibleItemIndex = active.coerceAtLeast(0))
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val glowRadius = with(density) { 3.dp.toPx() }
+    val tablet = LocalTablet.current
+    val scroll = rememberLazyListState(initialFirstVisibleItemIndex = (active - if (tablet) 2 else 0).coerceAtLeast(0))
     val window = androidx.compose.ui.platform.LocalConfiguration.current
-    val shortLandscape = !LocalTablet.current && window.screenWidthDp > window.screenHeightDp
+    val shortLandscape = !tablet && window.screenWidthDp > window.screenHeightDp
     // Read only from graphics layers. The list measures a wrapped row once, not on each focus frame.
-    val cursor = remember(scroll, shortLandscape) {
+    val cursor = remember(scroll) {
         derivedStateOf {
             val first = scroll.firstVisibleItemIndex
             val info = scroll.layoutInfo
             val height = info.visibleItemsInfo.firstOrNull { it.index == first }?.size ?: 0
-            val inset = if (shortLandscape) lyricCenterInset(height, info.viewportSize.height, info.beforeContentPadding) else 0
+            val inset = lyricCenterInset(height, info.viewportSize.height, info.beforeContentPadding)
             lyricScrollCursor(first, scroll.firstVisibleItemScrollOffset - inset, height - inset)
         }
     }
     val hasTranslation = remember(lines) { lines.any { it.translation.isNotBlank() } }
     val hasRomanization = remember(lines) { lines.any { it.romanization.isNotBlank() } }
-    val context = androidx.compose.ui.platform.LocalContext.current
-    val settings = remember(context) { context.getSharedPreferences("lyric_layers", 0) }
-    var translation by remember { mutableStateOf(settings.getBoolean("translation", true)) }
-    var romanization by remember { mutableStateOf(settings.getBoolean("romanization", !hasTranslation)) }
+    val options = rememberLyricDisplay()
+    val translation = hasTranslation && options.translation
+    val dense = options.dense
+    val romanization = hasRomanization && (options.romanization ?: false)
     val dragging by scroll.interactionSource.collectIsDraggedAsState()
     var browsing by remember(timeline) { mutableStateOf(false) }
     LaunchedEffect(dragging, browsing, timeline) {
@@ -835,55 +872,79 @@ private fun transparentEdgeBlur(radius: Float): androidx.compose.ui.graphics.Ren
     val motion = appearance.motion && timing.enabled
     val decorative = motion && timing.decorative && !appearance.lightMotion
     val manual = browsing || dragging
+    // The first and last tablet rows can stay still while the singer moves to
+    // the next line. Focus follows time, not the first visible list index.
+    val tabletCursor = if (tablet && decorative) animateFloatAsState(active.coerceAtLeast(0).toFloat(),
+        timing.transition(NightMotion.FAST), label = "tablet lyric focus") else null
     val showResume = timeline && browsing && !dragging
-    val hasLayers = hasTranslation || hasRomanization
     // Share one small, static GPU effect across visible rows. Light/low-RAM devices
     // and pre-Android 12 keep the existing alpha treatment without software blur.
     val soften = timeline && appearance.lyricNeighborBlur && !timing.light && !appearance.lightMotion
-    val density = androidx.compose.ui.platform.LocalDensity.current
     val neighborBlur = remember(soften, density) {
-        if (soften) transparentEdgeBlur(with(density) { .85.dp.toPx() }) else null
+        if (soften) transparentEdgeBlur(with(density) { .38.dp.toPx().coerceAtMost(1.25f) }) else null
     }
     Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
         BoxWithConstraints(Modifier.fillMaxWidth().weight(1f).padding(vertical = 8.dp)) {
             if (!timeline) {
                 val rows = remember(lines) { lines.filter { it.text.isNotBlank() } }
-                val marked = rows.singleOrNull()?.highlightedWord(lyricPosition)
-                val fallback = if (rows.isEmpty()) displayLabel("暂未读取到歌词") else ""
-                val text = remember(rows, marked, translation, romanization, textColor, accent, fallback) {
+                val fallback = if (rows.isEmpty()) word(R.string.lyric_none) else ""
+                val text = remember(rows, translation, romanization, fallback) {
                     androidx.compose.ui.text.buildAnnotatedString {
                         append(fallback)
                         rows.forEachIndexed { i, row ->
                             if (i > 0) append('\n')
-                            append(lyricLineText(row, marked, textColor, accent))
+                            append(row.text)
                             if (romanization && row.romanization.isNotBlank()) append("\n" + row.romanization)
                             if (translation && row.translation.isNotBlank()) append("\n" + row.translation)
                         }
                     }
                 }
-                StillLyricText(text)
+                StillLyricText(text, if (dense) options.denseSize else null)
                 return@BoxWithConstraints
             }
             val compact = shortLandscape || maxHeight < 245.dp || maxWidth < 300.dp
-            val lyricStyle = LocalTextStyle.current.copy(fontSize = if (compact) 18.sp else 22.sp,
-                lineHeight = if (compact) 24.sp else 30.sp, fontWeight = FontWeight.Medium)
+            val spacious = tablet && maxWidth >= 420.dp && maxHeight >= 360.dp
+            val metrics = if (dense) remember(compact, spacious, options.denseSize) {
+                DenseMetrics(compact, spacious, options.denseSize)
+            } else null
+            val alignment = if (tablet) androidx.compose.ui.text.style.TextAlign.Center else LocalTextStyle.current.textAlign
+            // Stable metrics across the focus transition: only the existing layer scales.
+            val lyricStyle = LocalTextStyle.current.copy(
+                fontSize = metrics?.size?.sp ?: when { compact -> 18.sp; spacious -> 24.sp; else -> 22.sp },
+                lineHeight = metrics?.line?.sp ?: when { compact -> 24.sp; spacious -> 33.sp; else -> 30.sp },
+                fontWeight = FontWeight.SemiBold, textAlign = alignment)
+            val translationStyle = LocalTextStyle.current.copy(
+                fontSize = metrics?.translation?.sp ?: if (compact) 14.sp else 16.sp,
+                lineHeight = metrics?.translatedLine?.sp ?: if (compact) 20.sp else 22.sp,
+                fontWeight = FontWeight.Normal, textAlign = alignment)
+            val layerGap = if (dense) 1.dp else if (compact) 2.dp else 3.dp
             val side = lyricSideRows(maxHeight.value)
             // A landscape phone has room for more than three short cues. Keep the
             // complete pane scrollable and let translations/wrapping grow each row.
-            val slot = if (shortLandscape) minOf(48.dp, maxHeight)
+            val slot = if (metrics != null) minOf(maxHeight, metrics.scaled(densePitch(compact, translation, romanization)).dp)
+                else if (shortLandscape) minOf(48.dp, maxHeight)
                 else if (side == 0) maxHeight
-                else minOf(maxHeight / (side * 2 + 1), if (LocalTablet.current) 124.dp else 104.dp)
-            val viewport = if (shortLandscape) maxHeight else slot * (side * 2 + 1)
-            val top = (viewport - slot) / 2
-            LaunchedEffect(active, translation, romanization, manual, motion, decorative,
-                shortLandscape, viewport, maxWidth) {
+                else if (tablet) minOf((maxHeight - 40.dp) / (side * 2 + 1), 124.dp)
+                else minOf(maxHeight / (side * 2 + 1), 104.dp)
+            val fadeLimit = if (side == 0) 8.dp else minOf(slot / 2, 44.dp)
+            // Spend spare space on the fades before touching the neighbouring text.
+            // Keep the row pitch and the singing position unchanged on both form factors.
+            val viewport = if (shortLandscape || dense) maxHeight
+                else minOf(maxHeight, slot * (side * 2 + 1) + fadeLimit * 2)
+            val tabletGroup = tablet && side > 0 && !dense
+            val top = if (tabletGroup) minOf(20.dp, slot * .23f) else (viewport - slot) / 2
+            val bottom = if (tabletGroup || dense) top else if (side == 0 && !shortLandscape) 0.dp else top + slot
+            LaunchedEffect(lines, active, translation, romanization, manual, motion, decorative,
+                shortLandscape, tabletGroup, metrics?.size, slot, viewport, maxWidth, density, appearance.lyricProgress) {
                 if (manual) return@LaunchedEffect
                 val target = active.coerceAtLeast(0)
                 fun deltaToCue(): Int? {
                     val info = scroll.layoutInfo
                     val cue = info.visibleItemsInfo.firstOrNull { it.index == target } ?: return null
-                    return cue.offset + if (shortLandscape)
-                        lyricCenterInset(cue.size, info.viewportSize.height, info.beforeContentPadding) else 0
+                    // A wrapped verse or a translation can exceed one slot in portrait too.
+                    if (tabletGroup) return tabletCueShift22(cue.offset, cue.size,
+                        info.viewportSize.height, info.beforeContentPadding, scroll.canScrollBackward, scroll.canScrollForward)
+                    return cue.offset + lyricCenterInset(cue.size, info.viewportSize.height, info.beforeContentPadding)
                 }
                 // A distant seek must first bring the row into measurement.
                 val delta = deltaToCue() ?: run {
@@ -896,63 +957,65 @@ private fun transparentEdgeBlur(radius: Float): androidx.compose.ui.graphics.Ren
                     else scroll.scroll { scrollBy(delta.toFloat()) }
                 }
             }
-            // Use the layer controls' row when present. Otherwise trim only the bottom
-            // of the list so showing the action doesn't resize or shift the cues.
-            val footer = if (showResume && !hasLayers) minOf(48.dp, maxHeight) else 0.dp
+            val footer = if (showResume) minOf(48.dp, maxHeight) else 0.dp
             val trim = (footer - (maxHeight - viewport) / 2).coerceAtLeast(0.dp)
             LazyColumn(state = scroll, modifier = Modifier.fillMaxWidth().height(viewport).align(Alignment.Center)
-                .padding(bottom = trim),
-                contentPadding = PaddingValues(top = top, bottom = if (side == 0 && !shortLandscape) 0.dp else top + slot)) {
+                .padding(bottom = trim).lyricEdgeFade(fadeLimit),
+                verticalArrangement = if (tabletGroup) Arrangement.Center else Arrangement.Top,
+                contentPadding = PaddingValues(top = top, bottom = bottom)) {
                 items(lines.size, key = { it }) { index ->
                     val line = lines[index]
                     val current = index == active
+                    val at = lyricCuePosition(line.time, appearance.lyricOffset, duration)
                     val tap = if (canSeek) Modifier.waveClick {
                         browsing = false
-                        seek((line.time - appearance.lyricOffset).coerceAtLeast(0))
+                        seek(at)
                     } else Modifier
                     Column(Modifier.fillMaxWidth().heightIn(min = slot).then(tap)
-                        .padding(vertical = if (shortLandscape) 4.dp else 8.dp, horizontal = if (shortLandscape) 12.dp else 6.dp)
+                        .padding(vertical = if (dense) 3.dp else if (shortLandscape) 4.dp else 8.dp, horizontal = if (shortLandscape) 12.dp else 6.dp)
                         .graphicsLayer {
-                            val frame = lyricFocusFrame(index, active,
-                                if (decorative && !manual) cursor.value else active.toFloat(),
+                            val normal = lyricFocusFrame(index, active,
+                                if (decorative && !manual) tabletCursor?.value ?: cursor.value else active.toFloat(),
                                 if (decorative) reveal?.value ?: 1f else 1f, decorative, manual)
+                            val frame = if (dense) normal.denseFocus(index, active, manual) else normal
                             compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.ModulateAlpha
                             renderEffect = if (shouldBlurLyric(index, active, manual, neighborBlur != null))
                                 neighborBlur else null
-                            transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0f, .5f)
+                            transformOrigin = if (tablet) androidx.compose.ui.graphics.TransformOrigin.Center
+                                else androidx.compose.ui.graphics.TransformOrigin(0f, .5f)
                             scaleX = frame.scale
                             scaleY = frame.scale
-                            translationX = frame.xDp.dp.toPx()
+                            translationX = if (tablet) 0f else frame.xDp.dp.toPx()
                             translationY = frame.yDp.dp.toPx()
                             alpha = frame.alpha
                         },
+                        horizontalAlignment = if (tablet) Alignment.CenterHorizontally else Alignment.Start,
                         verticalArrangement = Arrangement.Center) {
-                        val marked = if (current) line.highlightedWord(lyricPosition) else null
-                        val display = remember(line, marked, textColor, accent) {
-                            lyricLineText(line, marked, textColor, accent)
-                        }
-                        Text(display, color = textColor,
-                            style = lyricStyle.copy(shadow = if (appearance.lyricGlow && current && !manual)
-                                androidx.compose.ui.graphics.Shadow(accent.copy(alpha = .42f), blurRadius = glowRadius)
-                                else null))
+                        val end = lines.getOrNull(index + 1)?.time ?: duration
+                        val sweep = current && !manual
+                        SungText(line.text.ifBlank { "♪" },
+                            lyricStyle.copy(fontWeight = if (dense && !current) FontWeight.Normal else FontWeight.SemiBold,
+                                shadow = if (appearance.lyricGlow && sweep)
+                                androidx.compose.ui.graphics.Shadow(accent.copy(alpha = .26f), blurRadius = glowRadius)
+                                else null),
+                            textColor, accent, sweep, line, end, lyricClock)
                         if (romanization && line.romanization.isNotBlank()) {
-                            Text(line.romanization, fontSize = 13.sp, lineHeight = 18.sp,
+                            Spacer(Modifier.height(layerGap))
+                            Text(line.romanization, fontSize = metrics?.romanization?.sp ?: if (compact) 12.sp else 13.sp,
+                                lineHeight = metrics?.romanizedLine?.sp ?: 18.sp, textAlign = alignment,
                                 color = textColor.copy(alpha = .74f))
                         }
                         if (translation && line.translation.isNotBlank()) {
-                            Text(line.translation, fontSize = if (compact) 14.sp else 16.sp, lineHeight = 21.sp,
-                                color = textColor.copy(alpha = .86f))
+                            // A translation is a separate sentence, not a word-for-word alignment.
+                            Spacer(Modifier.height(layerGap))
+                            SungText(line.translation, translationStyle,
+                                textColor.copy(alpha = .86f), accent, sweep, line, end, lyricClock, translated = true)
                         }
                         if (appearance.lyricProgress) {
-                            val end = lines.getOrNull(index + 1)?.time ?: duration
-                            val progress = if (current) Lyrics.progress(line, end, lyricPosition) else 0f
-                            val fill = if (current && motion && line.words.isEmpty())
-                                animateFloatAsState(progress, tween(timing.duration(230), easing = LinearEasing),
-                                    label = "lyric progress") else null
                             Spacer(Modifier.height(5.dp))
                             Canvas(Modifier.width(72.dp).height(2.dp)) {
                                 if (current) {
-                                    val fraction = fill?.value ?: progress
+                                    val fraction = lyricFill(line, end, lyricClock())
                                     val start = Offset(0f, center.y)
                                     drawLine(textColor.copy(alpha = .15f), start,
                                         Offset(size.width, center.y), size.height, StrokeCap.Round)
@@ -964,27 +1027,17 @@ private fun transparentEdgeBlur(radius: Float): androidx.compose.ui.graphics.Ren
                     }
                 }
             }
-            if (showResume && !hasLayers) {
-                ResumeLyrics(Modifier.align(Alignment.BottomCenter).height(footer)) { browsing = false }
-            }
-        }
-        if (hasLayers) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(Modifier.weight(1f, fill = false).horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (hasTranslation) WaveFilterChip(translation, {
-                        translation = !translation
-                        settings.edit { putBoolean("translation", translation) }
-                    }, { Text(word(R.string.lyric_translation)) })
-                    if (hasRomanization) WaveFilterChip(romanization, {
-                        romanization = !romanization
-                        settings.edit { putBoolean("romanization", romanization) }
-                    }, { Text(word(R.string.lyric_romanization)) })
-                }
-                if (showResume) ResumeLyrics(Modifier) { browsing = false }
-            }
+            if (showResume) ResumeLyrics(Modifier.align(Alignment.BottomCenter).height(footer)) { browsing = false }
         }
     }
+}
+
+// LazyColumn reports offsets relative to its leading padding. Preserve that
+// padding at the bounds; a short group is centered by Arrangement.Center.
+internal fun tabletCueShift22(offset: Int, height: Int, viewport: Int, padding: Int,
+                              canGoBack: Boolean, canGoForward: Boolean): Int {
+    val shift = offset + padding - ((viewport - height) / 2).coerceAtLeast(padding)
+    return if ((shift < 0 && !canGoBack) || (shift > 0 && !canGoForward)) 0 else shift
 }
 
 @Composable private fun ResumeLyrics(modifier: Modifier, onClick: () -> Unit) {
@@ -996,15 +1049,3 @@ private fun transparentEdgeBlur(radius: Float): androidx.compose.ui.graphics.Ren
             color = ink, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
-
-private fun lyricLineText(line: LyricLine, marked: LyricWord?, textColor: Color, accent: Color) =
-    androidx.compose.ui.text.buildAnnotatedString {
-        append(line.text.ifBlank { "♪" })
-        if (marked != null) {
-            addStyle(androidx.compose.ui.text.SpanStyle(
-                color = androidx.compose.ui.graphics.lerp(textColor, accent, .78f)
-            ), marked.from, marked.until)
-            if (marked.until < line.text.length) addStyle(
-                androidx.compose.ui.text.SpanStyle(color = textColor.copy(alpha = .56f)), marked.until, line.text.length)
-        }
-    }

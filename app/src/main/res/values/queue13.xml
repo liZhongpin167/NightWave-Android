@@ -1,0 +1,10 @@
+<resources>
+    <string name="queue13_title">Unified queue</string>
+    <string name="queue13_close">Close queue</string>
+    <string name="queue13_stop">Stop and clear</string>
+    <string name="queue13_hint">Swipe an upcoming track left to play next or right to remove it.</string>
+    <string name="queue13_failed">Playback failed. Check access and connection, then tap Play to retry.</string>
+    <string name="queue13_unavailable">No playable source for this recording. Check the signed-in accounts or choose another track.</string>
+    <string name="queue13_stop_failed">Spotify could not confirm playback status. Check that your device is paused before switching.</string>
+    <string name="queue13_cancel">Cancel loading</string>
+</resources>

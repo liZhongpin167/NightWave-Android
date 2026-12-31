@@ -1,3 +1,4 @@
+-keep class io.github.lizhongpin167.nightwave.provider.kugou.KgAccount { public <init>(android.app.Application); }
 -keep class net.schmizz.** { *; }
 -keep class com.hierynomus.** { *; }
 -keep class org.bouncycastle.** { *; }

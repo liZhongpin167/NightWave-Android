@@ -15,7 +15,33 @@ import java.io.File
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 class NightWaveApp : Application() {
+    internal val deferredTags by lazy { DeferredLyricTags(this) }
+    internal val localLyrics by lazy {
+        io.github.lizhongpin167.nightwave.lyrics.LocalLyricImports(File(noBackupFilesDir, "local-lyrics-v1"))
+    }
+    internal val likeSync by lazy { io.github.lizhongpin167.nightwave.sync.LikeSync(this) }
+    // One in-process owner, independent of the navigation tree and active music provider.
+    private val migrationHolder = lazy {
+        io.github.lizhongpin167.nightwave.ui.MigrationState(
+            scope + Dispatchers.Main.immediate,
+            io.github.lizhongpin167.nightwave.sync.MigrationCatalog(this),
+            foreground = { io.github.lizhongpin167.nightwave.sync.MigrationService.begin(this) },
+            journal = io.github.lizhongpin167.nightwave.sync.MigrationJournal(File(noBackupFilesDir, "migration16"))
+        )
+    }
+    internal val migrationState get() = migrationHolder.value
+    internal fun migrationSignedOut(platform: io.github.lizhongpin167.nightwave.sync.Platform,
+                                    retainMigration: Boolean = false) {
+        scope.launch(Dispatchers.Main.immediate) {
+            migrationState.signedOut(platform, retainMigration)
+        }
+    }
+    internal val lyricResolver by lazy {
+        io.github.lizhongpin167.nightwave.lyrics.LyricResolver(
+            io.github.lizhongpin167.nightwave.lyrics.LibraryLyricSources(this))
+    }
     internal val playbackHandoff = io.github.lizhongpin167.nightwave.playback.PlaybackHandoff()
+    internal val kugou by lazy { io.github.lizhongpin167.nightwave.provider.kugou.KgPlayback(this) }
     internal val qqMusic by lazy { io.github.lizhongpin167.nightwave.provider.qq.QqAccount(secrets) }
     val cloud by lazy { io.github.lizhongpin167.nightwave.cloud.CloudLibrary(this) }
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)

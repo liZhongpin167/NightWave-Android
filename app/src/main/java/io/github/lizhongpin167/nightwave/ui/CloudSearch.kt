@@ -14,6 +14,13 @@ import kotlinx.coroutines.*
 
 private data class Results(val rows:List<Track>,val status:String,val more:Boolean)
 
+/** Provider pages can overlap, including duplicates in the same response. Each
+ * visible row must have one stable key and keep its place when a page lands. */
+internal fun <T> freshCloudRows(current: List<T>, incoming: List<T>, key: (T) -> String): List<T> {
+    val seen = current.mapTo(HashSet(), key)
+    return incoming.filter { seen.add(key(it)) }
+}
+
 @Composable private fun results(model:PlayerModel,query:String,exclude:String="",page:Int=1):Results {
     val cloud=model.app.cloud
     val plugins by cloud.plugins.collectAsState()
@@ -29,8 +36,9 @@ private data class Results(val rows:List<Track>,val status:String,val more:Boole
         providers.filterNot { it.id in ended }.map { p -> launch {
             try {
                 val list=cloud.provider(p).search(query.take(150),page)
+                ensureActive()
                 if(list.end) ended.add(p.id)
-                rows.addAll(list.songs.filterNot { t -> rows.any { it.id==t.id } })
+                rows.addAll(freshCloudRows(rows, list.songs, Track::id))
             } catch(e:CancellationException) { throw e }
             catch(e:Exception) { errors+=p.name + if(e.message=="音源搜索接口格式已变化") "（接口格式变化）" else "" }
         } }.joinAll()
@@ -52,11 +60,19 @@ private data class Results(val rows:List<Track>,val status:String,val more:Boole
     val offline=if(onlineOnly) emptyList() else local.filter { !it.cloud &&
         listOf(it.title,it.album,it.artist).any { field -> field.contains(query,true) } }
     val queue=offline+songs
+    val motion = LocalNightMotion.current
     LazyColumn(Modifier.fillMaxSize(),contentPadding=PaddingValues(start=16.dp,end=16.dp,bottom=LocalLibraryBottomPadding.current)) {
         if(offline.isNotEmpty()) item { Text(displayLabel("我的曲库 · ")+offline.size,Modifier.padding(10.dp),fontSize=13.sp) }
-        items(offline,key=Track::id) { t -> TrackRow(t,model,{model.play(t,queue)}) }
+        items(offline,key={ "local:" + it.id }) { t -> TrackRow(t,model,{model.play(t,queue)}) }
         item { Text(displayLabel("云端音乐 · ")+songs.size,Modifier.padding(10.dp),fontSize=13.sp) }
-        items(songs,key=Track::id) { t -> TrackRow(t,model,{model.play(t,queue)}) }
+        items(songs,key={ "cloud:" + it.id }) { t ->
+            // Only new remote rows fade in. The local list never moves, and no
+            // outgoing result remains on screen after the query changes.
+            val arrival = if (motion.enabled) Modifier.animateItem(
+                fadeInSpec = motion.transition(175), placementSpec = null, fadeOutSpec = null
+            ) else Modifier
+            Box(arrival) { TrackRow(t, model, { model.play(t, queue) }) }
+        }
         if(status.isNotEmpty()) item { Text(displayLabel(status),Modifier.padding(10.dp),fontSize=13.sp) }
         if(more && songs.isNotEmpty() && page<10 && !status.startsWith("正在")) item {
             WaveTextButton({page++}) { Text(word(R.string.more)) }

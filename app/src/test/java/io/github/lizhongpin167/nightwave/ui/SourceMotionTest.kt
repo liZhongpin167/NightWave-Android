@@ -6,7 +6,7 @@ import org.junit.Test
 
 class SourceMotionTest {
     @Test fun interruptedSelectionContinuesFromTheDisplayedWidths() {
-        val before = listOf(.62f, .38f, 0f, 0f)
+        val before = MusicSource.available.indices.map { if (it == 0) .62f else if (it == 1) .38f else 0f }
         for (target in before.indices) {
             fun shares(offset: Float) = before.mapIndexed { index, start ->
                 sourceShare(index == target, index == 1, offset, start)

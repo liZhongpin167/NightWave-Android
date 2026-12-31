@@ -90,9 +90,15 @@ import androidx.compose.ui.semantics.semantics
     onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true,
     quiet: Boolean = false, content: @Composable () -> Unit
 ) {
-    val surface = if (!enabled || LocalMiuix.current) modifier else modifier.fluid()
-        .actionGlass(intensity = if (quiet) .16f else if (LocalSurfacePress.current) .46f else .95f)
     GlassFeedback(enabled, CircleShape) { state, source ->
+        val lens = if (source != null && LocalPlayerLens.current != null) {
+            val pressed by source.collectIsPressedAsState()
+            val force = androidx.compose.animation.core.animateFloatAsState(if (pressed) 1f else 0f,
+                LocalNightMotion.current.transition(if (pressed) 80 else 180), label = "icon lens")
+            Modifier.playerRefraction(force, enabled)
+        } else Modifier
+        val surface = if (!enabled || LocalMiuix.current) modifier else modifier.fluid().then(lens)
+            .actionGlass(intensity = if (quiet) .16f else if (LocalSurfacePress.current) .46f else .95f)
         IconButton(tapped(onClick), surface.then(state), enabled = enabled,
             interactionSource = source, content = content)
     }

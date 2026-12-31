@@ -15,6 +15,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -56,6 +57,31 @@ internal fun predictivePagePop(edge: Float, duration: Int): ContentTransform {
     )
 }
 
+// The search field lands under the toolbar. The incoming page lifts a little
+// while the underlying page recedes; reverse those same paths on the way out.
+internal fun searchPageOffset(height: Int, front: Boolean): Int =
+    if (front) height / 36 else -height / 72
+
+internal fun searchPageTransition(pop: Boolean, duration: Int): ContentTransform {
+    // The seekable clock eases once for the header and body. Avoid a second
+    // easing or a delay here: overlapping delayed fades leave a dark midpoint.
+    val slide = tween<IntOffset>(duration, easing = LinearEasing)
+    val blend = tween<Float>(duration, easing = LinearEasing)
+    val anchor = TransformOrigin(.86f, 0f)
+    val enter = fadeIn(blend) +
+        slideInVertically(slide) { searchPageOffset(it, !pop) } +
+        if (pop) EnterTransition.None else scaleIn(blend, initialScale = .984f, transformOrigin = anchor)
+    val exit = fadeOut(blend) +
+        slideOutVertically(slide) { searchPageOffset(it, pop) } +
+        if (pop) scaleOut(blend, targetScale = .984f, transformOrigin = anchor) else ExitTransition.None
+    return ContentTransform(enter, exit, if (pop) -1f else 1f, sizeTransform = null)
+}
+
+internal fun pageFade(pop: Boolean, duration: Int): ContentTransform {
+    val fade = tween<Float>(duration, easing = LinearEasing)
+    return ContentTransform(fadeIn(fade), fadeOut(fade), if (pop) -1f else 1f, sizeTransform = null)
+}
+
 internal fun predictiveParentCompensation(edge: Float, hidden: Float) =
     edge * .82f * hidden.coerceIn(0f, 1f)
 
@@ -94,71 +120,88 @@ internal fun Modifier.pageInput(enabled: Boolean): Modifier = if (enabled) this 
     anchored: (T, T) -> Boolean = { _, _ -> false },
     playlistCover: (T, T) -> Boolean = { _, _ -> false },
     artistLift: (T, T) -> Boolean = { _, _ -> false }, clock: PageClock<T>? = null,
+    search: (T) -> Boolean = { false },
     body:@Composable (T)->Unit) {
     // Keep the tapped cover in place before either endpoint is recorded.
     val gallery = rememberLazyListState()
     CompositionLocalProvider(LocalGalleryScroll provides gallery) {
-        PageTravel(value, root, active, back, LocalNightMotion.current.decorative, anchored, playlistCover, artistLift, body, clock)
+        PageTravel(value, root, active, back, LocalNightMotion.current.decorative, anchored, playlistCover, artistLift, body, clock, search)
     }
 }
 
 internal class PageClock<T>(
     val pages: Transition<T>, val direction: State<Float>, private val originParent: State<T>,
-    val trip: TabArtTrip? = null
+    val trip: TabArtTrip? = null, val searching: Boolean = false
 ) {
     // The stack has already popped when a button-driven return is composed.
     // Compare with the outgoing visit's parent, not the newly visible grandparent.
     val returning get() = pages.currentState != pages.targetState &&
         (direction.value != 0f || pages.targetState == originParent.value)
-    fun withTrip(value: TabArtTrip?) = if (value == null) this else PageClock(pages, direction, originParent, value)
+    fun withTrip(value: TabArtTrip?) = if (value == null) this else PageClock(pages, direction, originParent, value, searching)
 }
 
 // One seekable clock for both the Scaffold header and its active page. Offscreen
 // tabs and nested routes still own independent transitions.
 @Composable internal fun <T> rememberPageClock(value:T, root:T, active:Boolean, back:()->Unit,
-    shareArt:Boolean, playlistCover:(T,T)->Boolean, artistLift:(T,T)->Boolean): PageClock<T> {
+    shareArt:Boolean, playlistCover:(T,T)->Boolean, artistLift:(T,T)->Boolean,
+    search:(T)->Boolean = { false }): PageClock<T> {
     // Zero distinguishes ordinary navigation (including a Back button tap) from
     // a gesture. Keep the signed edge through the release and rewind frames.
     val direction = remember { mutableFloatStateOf(0f) }
     var edge by direction
     val timing = LocalNightMotion.current
     val pose = remember { SeekableTransitionState(value) }
+    // A new visit may arrive before its predecessor has finished entering.
+    // Capture the last logical parent, not just the last settled animation.
+    val lastParent = remember { mutableStateOf(root) }
+    val leavingParent = remember(value) { lastParent.value }
+    SideEffect { lastParent.value = root }
+    // Search is the child only for its own entrance/return. Opening a result
+    // retains the usual playlist, album or artist transition in both directions.
+    val searching = edge == 0f && when {
+        pose.currentState != value -> search(if (value == leavingParent) pose.currentState else value)
+        // Back can land during entrance, before currentState changes. Preserve
+        // the live pair until the clock rewinds instead of adding lateral depth.
+        pose.targetState != value -> search(if (pose.targetState == root) value else pose.targetState)
+        else -> false
+    }
     val travel = when {
+        searching -> tween<Float>(timing.duration(NightMotion.PEER), easing = NightMotion.Search)
         // The cover's travel band already eases its ends. Easing the clock as well
         // lands the image long before the rest of the page has finished moving.
         shareArt && playlistCover(pose.currentState, value) ->
             tween<Float>(timing.duration(NightMotion.ART), easing = LinearEasing)
         shareArt && artistLift(pose.currentState, value) ->
             tween<Float>(timing.duration(NightMotion.ART), easing = NightMotion.Player)
-        else -> timing.travel<Float>(NightMotion.PAGE)
+        else -> tween<Float>(timing.duration(NightMotion.PAGE), easing = NightMotion.Player)
     }
-    val pages = backTransition(value, root, active, back, travel, state = pose) { edge = it }
+    val pages = backTransition(value, root, active, back, travel, state = pose, retrace = true) { edge = it }
     LaunchedEffect(pages.currentState, pages.targetState) {
         if (pages.currentState == pages.targetState) edge = 0f
     }
-    // The next visit can arrive before the previous entrance finishes. In that
-    // case currentState still points one visit further back, so capture the
-    // parent on the logical visit change, not on the animation's final frame.
-    val lastParent = remember { mutableStateOf(root) }
-    val leavingParent = remember(value) { lastParent.value }
-    SideEffect { lastParent.value = root }
     val originParent = rememberUpdatedState(if (pages.currentState == value) root else leavingParent)
-    return remember(pages, direction) { PageClock(pages, direction, originParent) }
+    return remember(pages, direction, searching) { PageClock(pages, direction, originParent, searching = searching) }
 }
 
 @Composable private fun <T> PageTravel(value:T, root:T, active:Boolean, back:()->Unit,
                                      shareArt:Boolean, anchored: (T, T) -> Boolean,
                                      playlistCover: (T, T) -> Boolean, artistLift: (T, T) -> Boolean,
-                                     body:@Composable (T)->Unit, shared: PageClock<T>? = null) {
-    val clock = shared ?: rememberPageClock(value, root, active, back, shareArt, playlistCover, artistLift)
+                                     body:@Composable (T)->Unit, shared: PageClock<T>? = null,
+                                     search: (T) -> Boolean = { false }) {
+    val clock = shared ?: rememberPageClock(value, root, active, back, shareArt, playlistCover, artistLift, search)
     val edge by clock.direction
     val pages = clock.pages
-    val duration = LocalNightMotion.current.duration(if (shared?.trip != null) NightMotion.ART else NightMotion.PAGE)
+    val timing = LocalNightMotion.current
+    val duration = timing.duration(when {
+        clock.searching -> NightMotion.PEER
+        shared?.trip != null -> NightMotion.ART
+        else -> NightMotion.PAGE
+    })
     val from = pages.currentState
     val to = pages.targetState
     val preview = LocalPredictiveBack.current && edge != 0f && from != to
     val external = shared?.trip
-    val trip = external ?: if (shareArt && !preview && from != to) remember(from, to) {
+    val trip = external ?: if (shareArt && !preview && !clock.searching && from != to) remember(from, to) {
         TabArtTrip(if (playlistCover(from, to)) clock.returning else null)
     } else null
     val overlay = if (external != null) Modifier else trip?.overlay ?: Modifier
@@ -166,6 +209,8 @@ internal class PageClock<T>(
         val pop = clock.returning
         // A gesture moves whole pages. Taps still fly the shared artwork on its own.
         if (pop && edge != 0f) return@AnimatedContent predictivePagePop(edge, duration)
+        if (timing.light) return@AnimatedContent pageFade(pop, duration)
+        if (clock.searching) return@AnimatedContent searchPageTransition(pop, duration)
         // The song cover isn't a portrait. Lift the artist above the playlist instead,
         // seeking the same animation backwards when the user cancels a back gesture.
         if (shareArt && artistLift(initialState, targetState)) {
@@ -180,7 +225,11 @@ internal class PageClock<T>(
         // The shared cover travels in viewport coordinates. Sliding both its slots
         // a full screen underneath it leaves two visible holes on wide tablets.
         if (shareArt && (anchored(initialState, targetState) || playlistCover(initialState, targetState))) {
-            val fade = duration * 3 / 5
+            // A KuGou cover starts moving at tap time. Keep the page behind it
+            // visible during the lift instead of waiting out the first 40%.
+            val kgForward = (targetState as? String)?.let { it.startsWith("kg:list:") } == true
+            val kgExit = (initialState as? String)?.let { it.startsWith("kg:list:") } == true
+            val fade = if (kgForward || kgExit) duration * 9 / 10 else duration * 3 / 5
             return@AnimatedContent ContentTransform(
                 fadeIn(tween(fade, duration - fade, easing = LinearEasing)),
                 fadeOut(tween(fade, easing = LinearEasing)),
@@ -198,16 +247,19 @@ internal class PageClock<T>(
             remember(trip, shown) { TabArtPage(trip, shown == from, hidden) } else null
         val depth = when {
             preview -> Modifier.fillMaxSize().predictivePageDepth(shown == to, edge) { hidden.value }
+            from == to || timing.light || clock.searching -> Modifier.fillMaxSize()
             shareArt && (anchored(from, to) || trip?.playlistReturn != null || artistLift(from, to)) ->
                 Modifier.fillMaxSize()
             else -> Modifier.fillMaxSize().pageDepth(shown == (if (clock.returning) to else from), 1f) { hidden.value }
         }
-        val staged = preview || trip?.playlistReturn != null || (shareArt && artistLift(from, to))
+        val staged = preview || clock.searching || trip?.playlistReturn != null || (shareArt && artistLift(from, to))
         // A delayed row has a hit box before its content is painted. Back is handled above
         // the content, so it remains interruptible while neither overlapping page is clickable.
         Box((if (page == null) depth else depth.onPlaced { page.root = it })
             .pageInput(shown == value && !staged)) {
-            CompositionLocalProvider(LocalTabArtwork provides page) { body(shown) }
+            CompositionLocalProvider(LocalTabArtwork provides page,
+                LocalSearchHostActive provides (LocalSearchHostActive.current && shown == value && !staged && from == to)
+            ) { body(shown) }
         }
     }
 }
@@ -245,30 +297,40 @@ internal fun dismissBack(
 internal fun NightDialog(
     onDismissRequest: () -> Unit,
     properties: DialogProperties = DialogProperties(),
+    panelHandlesWater: Boolean = false,
     content: @Composable () -> Unit
 ) {
+    val parent = LocalDialogFrost.current
+    if (LocalFlowGlass.current && parent != null) DisposableEffect(parent) {
+        parent.intValue++
+        onDispose { parent.intValue-- }
+    }
     Dialog(onDismissRequest, properties) {
         // Register inside the dialog: its ComponentDialog, not the activity,
         // receives system back events. Keep the platform's outside-tap policy.
         val layer = dismissBack(properties.dismissOnBackPress && LocalPredictiveBack.current, onDismissRequest)
-        Box(layer, propagateMinConstraints = true) { content() }
+        LiquidWindow(layer.clipToBounds(), propagateMinConstraints = true, observeWater = !panelHandlesWater) { content() }
     }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable internal fun VoyageDialog(onDismissRequest:()->Unit,title:@Composable ()->Unit,
     text:@Composable ()->Unit,confirmButton:@Composable ()->Unit,dismissButton:@Composable ()->Unit={}, denseGlass:Boolean=false) {
-    NightDialog(onDismissRequest) {
+    NightDialog(onDismissRequest, panelHandlesWater = true) {
         WindowTouch {
             val scheme=MaterialTheme.colorScheme
             val shape=RoundedCornerShape(26.dp)
             val tint=lerp(scheme.surface,scheme.primary,.095f)
             val material=if(LocalFlowGlass.current) Modifier
-                // A dialog floats over readable rows, not just artwork. Keep the
-                // luminous rim, but block text from the previous surface.
-                .background(tint.copy(alpha=if(denseGlass) 1f else .97f),shape).glassPanel(shape,tint)
+                // Older devices need more contrast in the absence of backdrop blur.
+                .background(tint.copy(alpha = when {
+                    android.os.Build.VERSION.SDK_INT < 31 -> .97f
+                    denseGlass -> .54f
+                    else -> .38f
+                }),shape).glassPanel(shape,tint)
             else Modifier.clip(shape).background(tint).border(1.dp,scheme.onSurface.copy(alpha=.18f),shape)
-            Column(Modifier.fillMaxWidth().padding(vertical=16.dp).then(material).padding(20.dp),
+            // Keep the rounded silhouette, tint and rim out of the refracted content.
+            Column(Modifier.fillMaxWidth().padding(vertical=16.dp).then(material).clip(shape).touchWater(panel = true).padding(20.dp),
                 verticalArrangement=Arrangement.spacedBy(12.dp)){
                 ProvideTextStyle(MaterialTheme.typography.titleLarge){ title() }
                 Box(Modifier.weight(1f,fill=false)){text()}
@@ -353,5 +415,3 @@ internal fun unheardAlbums(songs:List<Track>):List<Track> = songs.asSequence()
         }
     }
 }
-
-

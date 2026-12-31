@@ -41,6 +41,12 @@ import org.json.JSONException
 
 private val libraryModes = listOf("全部", "歌单", "专辑", "歌手", "收藏", "最近")
 
+internal fun directoryPlaylists(lists: List<Playlist>, source: String, descending: Boolean): List<Playlist> {
+    val scoped = if (source.isBlank()) lists else lists.filter { it.sourceId == source }
+    val byName: Comparator<Playlist> = compareBy(String.CASE_INSENSITIVE_ORDER, Playlist::name)
+    return scoped.sortedWith(if (descending) byName.reversed() else byName)
+}
+
 @Composable internal fun LibraryModeButton(label: String, selected: Boolean, onClick: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
     WaveTextButton(
@@ -74,6 +80,7 @@ internal fun libraryHeading(entry: String, mode: String?): String = when (mode) 
     page: android.content.SharedPreferences, canGoBack: Boolean, motion: Boolean,
     addPlaylist: (Track) -> Unit, scan: () -> Unit, folder: () -> Unit,
     entryPlaylist: String?, leaveEntry: () -> Unit,
+    toolbarFilter: PlaylistFilter? = null,
     onVisibleMode: (String?) -> Unit
 ) {
     val timing = LocalNightMotion.current
@@ -171,7 +178,16 @@ internal fun libraryHeading(entry: String, mode: String?): String = when (mode) 
     val focus = LocalFocusManager.current
     val current = destination
     val parent = current.parent(entryPlaylist)
-    ArtworkPage(current, parent, canGoBack, {
+    // The detail search belongs to this playlist, not to the directory's persisted
+    // query. A nested artist can return to it; the next playlist must start clean.
+    if (current.playlist.isNotEmpty() && toolbarFilter != null) {
+        DisposableEffect(current.playlist, toolbarFilter) {
+            onDispose { toolbarFilter.close() }
+        }
+    }
+    val editingList = current.playlist.isNotEmpty() && !current.playlistArtist && toolbarFilter?.expanded == true
+    androidx.activity.compose.BackHandler(canGoBack && editingList) { toolbarFilter?.close() }
+    ArtworkPage(current, parent, canGoBack && !editingList, {
         if (canGoBack && destination == current) {
             if (current == parent) leaveEntry() else destination = parent
         }
@@ -204,7 +220,10 @@ internal fun libraryHeading(entry: String, mode: String?): String = when (mode) 
                         shown.artist.isNotEmpty() -> artistSort = it
                         else -> collectionSort = it
                     }
-                }, addPlaylist = addPlaylist, scan = scan, folder = folder, preview = unfiltered)
+                }, addPlaylist = addPlaylist, scan = scan, folder = folder, preview = unfiltered,
+                playlistFilter = toolbarFilter?.takeIf {
+                    shown.playlist.isNotEmpty() && shown.playlist == current.playlist && !shown.playlistArtist
+                })
         }
         // Keep the editor and any cloud search mounted until commit. The page
         // underneath is read-only: no second pager, requests or saved offsets.
@@ -310,6 +329,13 @@ internal fun Playlist.localSongOrder(): Map<String, Int> = try {
 internal fun localPlaylistCover(order: Map<String, Int>, songs: Map<String, Track>): String =
     order.keys.firstNotNullOfOrNull { id -> songs[id]?.cover?.takeIf { it.isNotBlank() } }.orEmpty()
 
+internal fun localPlaylistMatches(songs: List<Track>, query: String): List<Track> {
+    val term = query.trim()
+    return if (term.isEmpty()) songs else songs.filter { song ->
+        song.title.contains(term, true) || song.artist.contains(term, true) || song.album.contains(term, true)
+    }
+}
+
 private val LibraryDetailSaver = listSaver<LibraryDetail, String>(
     save = { listOf(it.album, it.albumOwner, it.albumSource, it.artist, it.playlist) },
     restore = { LibraryDetail(it[0], it[1], it[2], it[3], it[4]) }
@@ -367,7 +393,8 @@ internal fun emptySourceNotice(mode: String, search: String, status: String?): E
     host: TabArtPage?, open: (LibraryDetail) -> Unit,
     source: String, changeSource: (String) -> Unit,
     search: String, sort: String, changeSort: (String) -> Unit,
-    addPlaylist: (Track) -> Unit, scan: () -> Unit, folder: () -> Unit, preview: Boolean = false
+    addPlaylist: (Track) -> Unit, scan: () -> Unit, folder: () -> Unit, preview: Boolean = false,
+    playlistFilter: PlaylistFilter?
 ) {
     var sourceMenu by remember { mutableStateOf(false) }
     var create by remember { mutableStateOf(false) }
@@ -386,7 +413,9 @@ internal fun emptySourceNotice(mode: String, search: String, status: String?): E
         source, mode, album, albumOwner.takeIf { album.isNotEmpty() }.orEmpty(),
         albumSource.takeIf { album.isNotEmpty() }.orEmpty(), listId, selectedArtist, search, sort
     )).toString())
-    val scroll = rememberLibraryScroll(page, scrollKey, if (albumGrid) columns else 0, persist = !preview)
+    val originalScroll = rememberLibraryScroll(page, scrollKey, if (albumGrid) columns else 0, persist = !preview)
+    // Filtering uses a transient list position, never a preference key per keystroke.
+    val scroll = playlistScroll(playlistFilter, originalScroll)
     val selectedIds = remember(list?.trackIds) { list?.localSongOrder() }
     val sortedTracks=remember(tracks, source, selectedArtist, mode, album, albumOwner, albumSource, selectedIds, list?.syncedList, search, sort) {
         tracks.filter { (source.isBlank()||it.sourceId==source) && (selectedArtist.isBlank() || it.artist==selectedArtist) && (mode!="收藏"||it.favorite) && (mode!="最近"||it.recent>0) && (album.isBlank()||it.sourceId==albumSource && it.album==album && it.albumArtist.ifBlank {it.artist}==albumOwner) &&
@@ -395,15 +424,19 @@ internal fun emptySourceNotice(mode: String, search: String, status: String?): E
             mode=="最近" -> it.sortedByDescending(Track::recent);sort=="歌手" -> it.sortedWith(compareBy(Track::artist,Track::title));sort=="最近添加" -> it.sortedByDescending(Track::modified);else -> it.sortedBy {track->track.title.lowercase()} } }
     }
     var priorOrder by remember(scrollKey) { mutableStateOf(emptyList<String>()) }
-    val visible = remember(sortedTracks, priorOrder, mode) {
+    val ordered = remember(sortedTracks, priorOrder, mode) {
         if (mode != "全部" || priorOrder.isEmpty()) sortedTracks else {
             val current = sortedTracks.associateByTo(LinkedHashMap(), Track::id)
             priorOrder.mapNotNull(current::remove) + current.values
         }
     }
     if (mode == "全部") {
-        val order = remember(visible) { visible.map(Track::id) }
+        val order = remember(ordered) { ordered.map(Track::id) }
         SideEffect { if (priorOrder != order) priorOrder = order }
+    }
+    val term = playlistFilter?.query.orEmpty()
+    val visible = if (term.isBlank()) ordered else remember(ordered, term) {
+        localPlaylistMatches(ordered, term)
     }
     val artists = if (mode == "歌手" && selectedArtist.isBlank()) remember(visible) {
         visible.groupBy(Track::artist).entries.sortedBy { it.key }
@@ -412,14 +445,15 @@ internal fun emptySourceNotice(mode: String, search: String, status: String?): E
         visible.filter { it.hasAlbum }
             .groupBy { it.albumIdentity }.values.toList().chunked(columns)
     } else emptyList()
-    val playlists = if (playlistDirectory) remember(lists, source) {
-        if (source.isBlank()) lists else lists.filter { it.sourceId == source }
+    var descending by rememberSaveable { mutableStateOf(false) }
+    val playlists = if (playlistDirectory) remember(lists, source, descending) {
+        directoryPlaylists(lists, source, descending)
     } else emptyList()
     val byId = when {
         // Directory search narrows song matches, not the artwork of a playlist card.
         playlistDirectory || (list != null && search.isNotEmpty()) ->
             remember(tracks, source) { scopedSongs(tracks, source).associateBy(Track::id) }
-        active || list != null -> remember(visible) { visible.associateBy(Track::id) }
+        active || list != null -> remember(ordered) { ordered.associateBy(Track::id) }
         else -> emptyMap()
     }
     val playlistCover = if (selectedIds == null) "" else remember(selectedIds, byId) {
@@ -469,7 +503,9 @@ internal fun emptySourceNotice(mode: String, search: String, status: String?): E
                     sources.forEach {item -> MenuChoice(text={Text(shownSource(sources,item))},onClick={changeSource(item.id);sourceMenu=false}, checked=source==item.id)}
                 }
             }
-            Text(quantityLabel(R.plurals.song_count, visible.size),
+            val countLabel = if (playlistDirectory) quantityLabel(R.plurals.playlist_count, playlists.size)
+                else quantityLabel(R.plurals.song_count, visible.size)
+            Text(countLabel,
                 modifier = if (shown.directory) Modifier else Modifier.weight(1f),
                 fontSize = if (shown.directory) 11.sp else 14.sp,
                 color = MaterialTheme.colorScheme.onBackground.copy(alpha = if (shown.directory) .45f else .72f))
@@ -479,7 +515,20 @@ internal fun emptySourceNotice(mode: String, search: String, status: String?): E
                 }
             }
             Spacer(Modifier.width(8.dp))
-            Box {
+            if (playlistDirectory) {
+                if (playlists.size > 1) Box {
+                    var expanded by remember { mutableStateOf(false) }
+                    WaveIconButton(onClick = { expanded = true }) {
+                        Icon(Icons.AutoMirrored.Filled.Sort, word(R.string.sort_playlists), Modifier.size(20.dp))
+                    }
+                    WaveMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                        MenuChoice(text = { Text(word(R.string.playlist_ascending)) },
+                            onClick = { descending = false; expanded = false }, checked = !descending)
+                        MenuChoice(text = { Text(word(R.string.playlist_descending)) },
+                            onClick = { descending = true; expanded = false }, checked = descending)
+                    }
+                }
+            } else Box {
                 var sortMenu by remember { mutableStateOf(false) }
                 if (list?.syncedList != true) WaveIconButton(onClick={sortMenu=true}) {Icon(Icons.AutoMirrored.Filled.Sort,displayLabel("歌曲排序"),Modifier.size(20.dp))}
                 WaveMenu(expanded=sortMenu,onDismissRequest={sortMenu=false}) {listOf("标题","歌手","最近添加").forEach {value->MenuChoice(text={Text(displayLabel(value))},onClick={changeSort(value);sortMenu=false}, checked=value==sort)}}
@@ -496,13 +545,21 @@ internal fun emptySourceNotice(mode: String, search: String, status: String?): E
                 val cover = remember(order, byId) { localPlaylistCover(order, byId) }
                 Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(MaterialTheme.colorScheme.surface.copy(alpha=if(LocalMiuix.current)1f else .45f)).waveClick {open(target)}.padding(12.dp),verticalAlignment=Alignment.CenterVertically) {
                     Cover(cover, Modifier.size(58.dp).coverTravel(target.artworkKey))
-                    Column(Modifier.weight(1f).padding(horizontal=14.dp)){Text(playlist.name,fontWeight=FontWeight.Medium);Text(displayLabel(if (playlist.syncedList) "${sources.find { it.id == playlist.sourceId }?.name ?: "服务器"} · 只读 · $count 首" else "歌单 · $count 首"),fontSize=12.sp,color=MaterialTheme.colorScheme.onBackground.copy(alpha=.55f))}
+                    Column(Modifier.weight(1f).padding(horizontal=14.dp)){
+                        Text(playlist.name,fontWeight=FontWeight.Medium)
+                        val label = if (playlist.syncedList) {
+                            val server = sources.find { it.id == playlist.sourceId }?.name ?: word(R.string.listening_server)
+                            server + " · " + displayLabel("只读")
+                        } else word(R.string.qq_playlist)
+                        Text(label + " · " + quantityLabel(R.plurals.song_count, count),fontSize=12.sp,color=MaterialTheme.colorScheme.onBackground.copy(alpha=.55f))
+                    }
                     Icon(Icons.Default.ChevronRight,null)
                 }
             }
         }
         if (visible.isEmpty() && !shown.directory) item {
-            Text(displayLabel(if (list != null) "这份歌单暂无可播放歌曲" else "未找到匹配歌曲"),
+            Text(if (term.isNotBlank()) word(R.string.s_no_matches)
+                else displayLabel(if (list != null) "这份歌单暂无可播放歌曲" else "未找到匹配歌曲"),
                 Modifier.padding(vertical = 14.dp))
         } else if (visible.isEmpty() && source.isNotBlank()) item {
             val notice = emptySourceNotice(mode, search, sources.find { it.id == source }?.status)
@@ -532,7 +589,7 @@ internal fun emptySourceNotice(mode: String, search: String, status: String?): E
             items(artists,key={it.key}) {(artist,songs)->
                 Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(if(LocalMiuix.current)MaterialTheme.colorScheme.surface else Color.Transparent).waveClick {open(LibraryDetail(artist = artist))}.padding(10.dp),verticalAlignment=Alignment.CenterVertically) {
                     ArtistPortrait(songs.firstOrNull {it.cover.isNotBlank()}?.cover, Modifier.size(54.dp))
-                    Column(Modifier.weight(1f).padding(start=14.dp)){Text(artist,fontWeight=FontWeight.Medium);Text(displayLabel("歌手 · ${songs.size} 首"),fontSize=12.sp,color=MaterialTheme.colorScheme.onBackground.copy(alpha=.55f))}
+                    Column(Modifier.weight(1f).padding(start=14.dp)){Text(artist,fontWeight=FontWeight.Medium);Text(word(R.string.qq_disc_artist) + " · " + quantityLabel(R.plurals.song_count, songs.size),fontSize=12.sp,color=MaterialTheme.colorScheme.onBackground.copy(alpha=.55f))}
                     Icon(Icons.Default.ChevronRight,null)
                 }
             }
@@ -544,7 +601,7 @@ internal fun emptySourceNotice(mode: String, search: String, status: String?): E
                         Column(Modifier.weight(1f).waveClick { open(target) }) {
                             key(entry.id,entry.cover){ Cover(entry.cover,Modifier.fillMaxWidth().aspectRatio(1f).coverTravel(target.artworkKey)) }
                             Text(entry.album,fontSize=13.sp,fontWeight=FontWeight.Medium,maxLines=1,overflow=TextOverflow.Ellipsis,modifier=Modifier.padding(top=6.dp))
-                            Text(displayLabel("${entry.albumArtist.ifBlank {entry.artist}} · ${songs.size} 首"),fontSize=10.sp,maxLines=1,overflow=TextOverflow.Ellipsis,color=MaterialTheme.colorScheme.onBackground.copy(alpha=.55f))
+                            Text(entry.albumArtist.ifBlank { entry.artist } + " · " + quantityLabel(R.plurals.song_count, songs.size),fontSize=10.sp,maxLines=1,overflow=TextOverflow.Ellipsis,color=MaterialTheme.colorScheme.onBackground.copy(alpha=.55f))
                         }
                     }
                     repeat(columns-row.size){Spacer(Modifier.weight(1f))}
@@ -557,8 +614,12 @@ internal fun emptySourceNotice(mode: String, search: String, status: String?): E
             }
         }
     }
-    PlaylistCoverFrame(cover = playlistCover, scroll = scroll, host = host) {
-        LazyColumn(state = scroll, modifier = Modifier.fillMaxSize().scopeArrival(source),
+    // The pager already constrains the reading width on tablets. Only the active
+    // destination can mount an editor, even when two cover frames overlap.
+    PlaylistFilterFrame(playlistCover, scroll, host, playlistFilter?.takeIf { active }, tablet = false) {
+        // Keep listening through the keyboard's dismissal, not just until the close tap.
+        val ime = if (playlistFilter != null) Modifier.imePadding() else Modifier
+        LazyColumn(state = scroll, modifier = Modifier.fillMaxSize().then(ime).scopeArrival(source),
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp,
                 bottom = 10.dp + LocalLibraryBottomPadding.current),
             verticalArrangement = Arrangement.spacedBy(if (isDirectory || LocalMiuix.current) 6.dp else 0.dp),

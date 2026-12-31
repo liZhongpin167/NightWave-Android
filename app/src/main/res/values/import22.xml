@@ -1,0 +1,17 @@
+<resources>
+    <string name="import22_action">Import lyrics</string>
+    <string name="import22_relink">Link earlier lyrics</string>
+    <string name="import22_loading">Reading lyrics…</string>
+    <string name="import22_explain">Choose an LRC or TXT file. NightWave remembers imports for songs on this device. Remove them in Manage → Lyrics. If AI translation and translation display are on, lyrics with no translation are translated automatically.</string>
+    <string name="import22_save_failed">Could not save lyrics. Check available storage and try again.</string>
+    <string name="import22_remove_hint">Only the imported copy for this song is removed. Audio, tags and the original lyrics file stay unchanged.</string>
+    <string name="import22_remove_failed">Could not remove lyrics. Check the current track and try again.</string>
+    <string name="import22_pick">Choose file</string>
+    <string name="import22_remove">Remove imported lyrics</string>
+    <string name="import22_failed">Could not import lyrics</string>
+    <string name="import22_format">Choose a readable LRC or TXT file. UTF-8 is recommended.</string>
+    <string name="import22_size">The file exceeds one of these limits: 128 KB, 2,000 lines, 100,000 characters in total or 1,500 characters per line.</string>
+    <string name="import22_empty">No lyrics found in this file.</string>
+    <string name="import22_account">Could not verify the account for this song. Reopen the lyrics view and try again.</string>
+    <string name="import22_read">Could not read the file. Try another local file.</string>
+</resources>

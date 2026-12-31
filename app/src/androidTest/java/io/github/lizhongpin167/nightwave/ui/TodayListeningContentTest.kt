@@ -95,6 +95,20 @@ class TodayListeningContentTest {
         assertTrue(bounds("Waves").right < bounds("0:10").left)
     }
 
+    @Test fun kugouAndPrivateServersKeepDifferentLabelsAcrossLanguages() {
+        val day = ListeningDay(date, listOf(
+            song.copy(sourceId = "kugou"),
+            song.copy(key = "another", sourceId = "server", title = "Private")
+        ))
+        var language by mutableStateOf(Language.ZH)
+        rule.setContent { Window(day, 620, 1f, language) }
+        rule.onNodeWithText("NightWave · 酷狗音乐").assertIsDisplayed()
+        rule.runOnIdle { language = Language.EN }
+        rule.onNodeWithText("NightWave · KuGou Music").assertIsDisplayed()
+        rule.onNodeWithText("NightWave · Server").assertIsDisplayed()
+        rule.onNodeWithText("2 songs").assertIsDisplayed()
+    }
+
     @Test fun aTickAndAnotherSongKeepTheScrollAnchorButMidnightClearsIt() {
         val songs = List(80) { i -> song.copy(key = "row:$i", title = "Song $i", lastPlayedAtMs = 71_000L - i) }
         var day by mutableStateOf(ListeningDay(date, songs))

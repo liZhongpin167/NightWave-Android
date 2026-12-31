@@ -1,0 +1,12 @@
+<resources>
+    <string name="likes13_auto">自动同步新收藏</string>
+    <string name="sync_help">在夜航点红心后，自动将同一版本收藏到已选且已登录的平台。版本不明时跳过，可在记录中手动选择。取消只撤回夜航这次新增的收藏。</string>
+    <string name="likes13_targets">同步到</string>
+    <string name="likes13_none">未选择平台</string>
+    <string name="likes19_optional">手动选择并收藏</string>
+    <string name="likes13_removing">正在取消收藏…</string>
+    <string name="likes13_removed">已取消收藏</string>
+    <string name="likes13_remove_missing">未找到对应的收藏，未作更改</string>
+    <string name="likes13_remove_failed">取消收藏失败，请到目标平台查看</string>
+    <string name="likes13_remove_unknown">未确认是否已取消收藏，请到目标平台查看</string>
+</resources>

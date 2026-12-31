@@ -9,6 +9,24 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ReleaseUpdateTest {
+    @Test fun stable133OnlyAcceptsTheReleaseAssetAndOnlyOnce() {
+        val file = "NightWave-1.2.0-133-Release.apk"
+        val item = release(133).put("tag_name", "v1.2.0-133")
+        val asset = item.getJSONArray("assets").getJSONObject(0)
+        fun name(s: String) {
+            asset.put("name", s).put("browser_download_url", "${github.page}/download/v1.2.0-133/$s")
+        }
+        name(file)
+        val update = parse(item, installed = 132)!!
+        assertEquals(133, update.build)
+        assertEquals("1.2.0", update.version)
+        assertNull(parse(item, installed = 133))
+        for (suffix in listOf("unsigned.apk", "Optimized-Trial.apk", "source.zip")) {
+            name("NightWave-1.2.0-133-$suffix")
+            assertNull(parse(item, installed = 132))
+        }
+    }
+
     private val pin = "ab".repeat(32)
     private fun tag(n: Int) = "v1.0.0-$n"
     private fun apk(n: Int) = "NightWave-1.0.0-$n-Release.apk"

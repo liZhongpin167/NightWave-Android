@@ -124,7 +124,7 @@ internal fun shouldRetryRead(method: String, path: String, retried: Boolean, err
         error is java.net.SocketException || error is java.io.EOFException)
 }
 
-class Session(val id:String,private val vault:Vault,initial:Grant){
+class Session(val id:String,private val vault:Vault,initial:Grant,private val clearOnExpiry:Boolean=true){
     @Volatile var auth=initial
         private set
     @Volatile private var closed=false
@@ -149,7 +149,7 @@ class Session(val id:String,private val vault:Vault,initial:Grant){
         if(!force && (stale!=null && stale!==current || stale==null && current.expires>System.currentTimeMillis()+90000))return current
         vault.rememberAccess(null)
         val next=try {renew(id,current)}catch(e:HttpError){
-            if(e.status==400){close();throw Expired()}
+            if(e.status==400){if(clearOnExpiry)close();throw Expired()}
             throw e
         }
         synchronized(gate){

@@ -10,7 +10,6 @@ import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -78,7 +77,8 @@ import io.github.lizhongpin167.nightwave.provider.qq.*
                 }
             } }
             item { Panel {
-                CloudHomeEntry("qq"); Rule(); CommonPreferences(greet, welcome, { open("外观与动效") })
+                CloudHomeEntry("qq"); Rule(); CommonPreferences(greet, welcome, open)
+                Rule(); Entry(WaveIcons.Lyrics, "歌词显示") { open("歌词显示") }
                 Rule(); Entry(Icons.Outlined.Bedtime, "睡眠定时", action = sleep)
             } }
             item { Panel { AboutEntry({ open(ABOUT_TITLE) }) } }
@@ -239,7 +239,7 @@ import io.github.lizhongpin167.nightwave.provider.qq.*
 @Composable private fun QqTracks(state: QqScreen, player: PlayerModel, pad: PaddingValues, vm: QqLibrary, visit: QqPlace) {
     val source = state.opened ?: return
     val list = (visit.list ?: source).forVisit(state.shelf.lists)
-    var query by rememberSaveable(list.id.value) { mutableStateOf("") }
+    val query = visit.filter.query
     val songs = remember(state.songs, query) {
         val term = query.trim()
         if (term.isEmpty()) state.songs else state.songs.filter {
@@ -247,9 +247,8 @@ import io.github.lizhongpin167.nightwave.provider.qq.*
         }
     }
     val waiting = state.loading || (state.trackError && state.songs.isEmpty())
-    val scroll = rememberVisitScroll(waiting)
+    val scroll = playlistScroll(visit.filter, rememberVisitScroll(waiting))
     val host = LocalTabArtwork.current
-    val tablet = LocalTablet.current
     // Observe the threshold from composition, not inside SideEffect. The list can
     // scroll without ever recomposing this screen.
     val collapsed = remember(scroll) { derivedStateOf { scroll.firstVisibleItemIndex > 0 } }.value
@@ -263,10 +262,10 @@ import io.github.lizhongpin167.nightwave.provider.qq.*
         visit.updateCompact(current, restoring, collapsed)
     }
     val cover = if (list.dirId == 201) hub?.likedArtwork.orEmpty() else list.realCover
-    PlaylistCoverFrame(cover, scroll, host) {
-        LazyColumn(Modifier.fillMaxSize().readingPane(tablet), state = scroll, contentPadding = pad) {
+    PlaylistFilterFrame(cover, scroll, host, visit.filter) {
+        LazyColumn(Modifier.fillMaxSize(), state = scroll, contentPadding = pad) {
             item(key = "hero") {
-                PlaylistHero(list, state, scroll, query, { query = it }, songs.size, { vm.open(list) }) {
+                PlaylistHero(list, state, scroll, query, songs.size, { vm.open(list) }) {
                     songs.firstOrNull()?.let { player.play(it, songs) }
                 }
             }

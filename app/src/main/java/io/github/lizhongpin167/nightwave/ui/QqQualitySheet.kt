@@ -59,7 +59,8 @@ private val AudioQualityTier.label: Int get() = when (this) {
     if (open) QqQualitySheet(match) { open = false }
 }
 
-@Composable internal fun QqQualityBadge(badge: String, modifier: Modifier = Modifier, open: () -> Unit) {
+@Composable internal fun QqQualityBadge(badge: String, modifier: Modifier = Modifier,
+                                        actionLabel: String = word(R.string.qq_quality_label), open: () -> Unit) {
     val touch = LocalTouch.current
     val interactions = remember { MutableInteractionSource() }
     val pressed by interactions.collectIsPressedAsState()
@@ -71,7 +72,7 @@ private val AudioQualityTier.label: Int get() = when (this) {
     // only the small capsule inside it owns a visible press state.
     Box(modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
         .clickable(interactionSource = interactions, indication = null, role = Role.Button,
-            onClickLabel = word(R.string.qq_quality_label)) { touch.play(); open() },
+            onClickLabel = actionLabel) { touch.play(); open() },
         contentAlignment = Alignment.Center) {
         Crossfade(badge, animationSpec = timing.transition(150), label = "quality badge",
             modifier = Modifier.graphicsLayer {

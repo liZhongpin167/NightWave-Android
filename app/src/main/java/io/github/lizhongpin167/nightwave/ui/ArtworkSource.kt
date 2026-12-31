@@ -23,23 +23,44 @@ internal fun artworkUpgrade(original: String): ArtworkUpgrade? {
     return ArtworkUpgrade(side, photos)
 }
 
-// Pixel budgets are ceilings. In particular a 300px fallback is never resized up.
-internal fun masterEdge(display: Int, tablet: Boolean, lowMemory: Boolean): Int {
-    val ceiling = if (tablet) 2048 else 1440
-    val normal = display.coerceIn(if (tablet) 1080 else 800, ceiling)
-    return if (lowMemory) minOf(normal, if (tablet) 1080 else 960) else normal
+// Only current-track artwork. List tiles and the library disk cache keep their own URLs.
+// Restrict rewriting to unsigned photo paths, never a stream or arbitrary URL.
+private val kgPhoto = Regex(
+    """(https://(?:(?:imge|imgessl)\.kugou\.com/(?:stdmusic/)?|singerimg\.kugou\.com/uploadpic/softhead/))([1-9][0-9]{1,3})(/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+\.(?:jpg|jpeg|png|webp))"""
+)
+
+internal fun playerArtworkUpgrade(original: String, edge: Int): ArtworkUpgrade? {
+    val match = kgPhoto.matchEntire(original) ?: return artworkUpgrade(original)
+    val (base, size, photo) = match.destructured
+    val originalEdge = size.toInt()
+    val best = when {
+        edge > 1500 -> 2000
+        edge > 1080 -> 1500
+        else -> 1080
+    }
+    val candidates = listOf(best, if (best > 1080) 1080 else 800)
+        .filter { it > originalEdge }.map { base + it + photo }
+    // Some unavailable sizes return a 480 px placeholder, even on a successful request.
+    return if (candidates.isEmpty()) null else ArtworkUpgrade(maxOf(480, originalEdge), candidates)
 }
 
-internal fun backdropEdge(tablet: Boolean, radius: Int, library: Boolean): Int = when {
-    library -> when {
-        radius >= 5 -> 640
-        radius >= 3 -> 800
-        else -> 1024
-    }
-    radius == 0 -> if (tablet) 2048 else 1440
-    radius >= 5 -> if (tablet) 1080 else 800
-    radius >= 3 -> if (tablet) 1200 else 960
-    else -> if (tablet) 1440 else 1200
+// Pixel budgets are ceilings. In particular a 300px fallback is never resized up.
+internal fun masterEdge(display: Int, tablet: Boolean, lowMemory: Boolean): Int {
+    if (lowMemory) return 1080
+    return display.coerceIn(if (tablet) 1500 else 1080, 2048)
+}
+
+// The slider is in screen pixels. The old 320px reference is for the library only.
+internal fun playerBlurPixels(px: Float) = px.takeIf { it.isFinite() }?.coerceIn(0f, 24f) ?: 0f
+
+internal fun softwarePlayerRadius(px: Float, edge: Int, screen: Float): Int =
+    if (px <= 0f || screen <= 0f) 0
+    else (playerBlurPixels(px) * edge / screen + .5f).toInt().coerceIn(0, 52)
+
+internal fun libraryBackdropEdge(radius: Int): Int = when {
+    radius >= 5 -> 640
+    radius >= 3 -> 800
+    else -> 1024
 }
 
 internal fun artworkSize(width: Int, height: Int, edge: Int): Pair<Int, Int> {

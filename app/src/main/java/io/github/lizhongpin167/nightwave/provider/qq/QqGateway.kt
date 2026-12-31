@@ -88,6 +88,12 @@ internal class QqGateway(
     fun track(item: JSONObject): Track? = songs.parseTrack(item)?.nightTrack(owner)
     fun playlist(item: JSONObject): MusicPlaylistSummary? = api.parsePlaylist(item)
 
+    // Import preview must count raw positions, including unavailable tracks.
+    internal suspend fun playlistPage(list: MusicPlaylistSummary, offset: Int): QQPlaylistPage {
+        require(list.dirId != 201) // The system directory goes through QqLikedReader.
+        return songs.pageAt(list, offset, SONG_PAGE)
+    }
+
     // A one-row preview is not a playlist snapshot or evidence of like membership.
     suspend fun likedCover(list: MusicPlaylistSummary): String {
         require(list.dirId == 201)

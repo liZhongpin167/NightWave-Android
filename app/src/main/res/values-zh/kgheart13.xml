@@ -1,0 +1,12 @@
+<resources>
+    <string name="kg_check_like">正在查询收藏状态…</string>
+    <string name="kg_like_pending">正在更新收藏…</string>
+    <string name="kg_remove_action">取消喜欢</string>
+    <string name="kg_remove_title">从酷狗「我喜欢」中移除？</string>
+    <string name="kg_remove_sync">夜航会尝试撤销这次同步到其他平台的收藏。你之前已收藏的歌曲会保留。</string>
+    <string name="kg_remove_only">同步已关闭，只会从酷狗「我喜欢」中移除这首歌。</string>
+    <string name="kg_remove_confirm">移除</string>
+    <string name="kg_remove_done">已从酷狗「我喜欢」中移除</string>
+    <string name="kg_remove_unknown">未能确认移除结果，请查看酷狗「我喜欢」。</string>
+    <string name="kg_remove_failed">无法从酷狗「我喜欢」中移除这首歌。</string>
+</resources>

@@ -1,0 +1,17 @@
+<resources>
+    <string name="import22_action">导入本地歌词</string>
+    <string name="import22_relink">关联旧版歌词</string>
+    <string name="import22_loading">正在读取歌词…</string>
+    <string name="import22_explain">选择 LRC 或 TXT 文件。本机歌曲会记住导入的歌词，可在「管理 → 歌词」中移除。若已开启 AI 补译和「有译文时显示翻译」，整首没有译文时会自动翻译。</string>
+    <string name="import22_save_failed">歌词未能保存，请检查可用空间后重试。</string>
+    <string name="import22_remove_hint">只移除夜航里这首歌的导入副本，不修改音频、标签或原歌词文件。</string>
+    <string name="import22_remove_failed">未能移除，请确认当前歌曲后重试。</string>
+    <string name="import22_pick">选择文件</string>
+    <string name="import22_remove">移除导入的歌词</string>
+    <string name="import22_failed">未能导入歌词</string>
+    <string name="import22_format">请选择可读取的 LRC 或 TXT 文件，推荐使用 UTF-8 编码。</string>
+    <string name="import22_size">歌词过长。文件不能超过 128 KB，最多 2,000 行、10 万个字符，每行最多 1,500 个字符。</string>
+    <string name="import22_empty">文件中没有可显示的歌词。</string>
+    <string name="import22_account">无法确认这首歌所属的账号，请重新打开歌词页。</string>
+    <string name="import22_read">无法读取这个文件，请换一个本地文件再试。</string>
+</resources>

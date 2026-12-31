@@ -52,7 +52,7 @@ import io.github.lizhongpin167.nightwave.ui.*
 import io.github.lizhongpin167.nightwave.ui.Text
 
 @Composable internal fun SpotifySetup(
-    c: OrbitController, account: ProviderAccount, signOut: () -> Unit
+    c: OrbitController, account: ProviderAccount, open: (String) -> Unit, signOut: () -> Unit
 ) {
     var replacing by remember(c.client) { mutableStateOf(false) }
     val editing = replacing || c.client.isBlank()
@@ -80,7 +80,9 @@ import io.github.lizhongpin167.nightwave.ui.Text
                 Panel {
                     TodayListeningEntry()
                     Rule()
-                    EffectsEntry()
+                    EffectsEntry { open(SOUND_ROUTE) }
+                    Rule()
+                    LikeSyncEntry { open(LIKE_SYNC_ROUTE) }
                 }
             }
         }
@@ -216,7 +218,7 @@ private val Mint = Color(0xff64f0ab)
             Hint(when {
                 hasGrant -> "已保存在本机。如需更换 Client ID，请先退出 Spotify 登录。"
                 !editing -> "Client ID 已保存在本机。"
-                invalid -> "请检查 Client ID，应为 32 位小写字母 a–f 和数字。"
+                invalid -> word(R.string.spotify_id_format)
                 else -> "只填写 Client ID。"
             })
             if (editing) {

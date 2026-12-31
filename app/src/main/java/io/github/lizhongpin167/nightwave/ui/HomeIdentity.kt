@@ -109,6 +109,14 @@ internal class HomeHeader(
 @Composable internal fun AccountPortrait(owner: String, avatar: String?, modifier: Modifier) {
     // A parent can constrain only one axis of size(); clip the inscribed square.
     val portrait = modifier.wrapContentSize().aspectRatio(1f).clip(CircleShape)
+    if (owner == "kugou:native") {
+        if (avatar.isNullOrBlank()) {
+            Box(portrait.background(Accent.copy(alpha = .13f)), contentAlignment = Alignment.Center) {
+                Icon(Icons.Outlined.Person, null, Modifier.fillMaxSize(.66f), tint = Accent)
+            }
+        } else ProfileAvatar(avatar, "头像", portrait)
+        return
+    }
     if (owner == "local") {
         ProfileAvatar(avatar.orEmpty(), "头像", portrait)
         return
@@ -132,7 +140,7 @@ internal class HomeHeader(
     }
 }
 
-@Composable internal fun HomeIdentity(name: String, avatar: String?, greet: Boolean, modifier: Modifier = Modifier, owner: String) {
+@Composable internal fun HomeIdentity(name: String, avatar: String?, greet: Boolean, modifier: Modifier = Modifier, owner: String, subtitle: String? = null) {
     val english = language().current == Language.EN
     val question = if (english) "What would you like to hear today?" else "今天想听点什么？"
     val greeting = if (greet) welcomeTitle("") else ""
@@ -168,7 +176,7 @@ internal class HomeHeader(
                 } else {
                     Text(line, style = if (fits) wide else compact, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
-                if (line != question) Text(question, color = LocalContentColor.current.copy(alpha = .74f),
+                if (subtitle != null || line != question) Text(subtitle ?: question, color = LocalContentColor.current.copy(alpha = .74f),
                     fontSize = 13.sp, lineHeight = 18.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
         }

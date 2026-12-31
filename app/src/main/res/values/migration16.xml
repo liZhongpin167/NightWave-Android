@@ -1,0 +1,15 @@
+<resources>
+    <string name="migration16_pause">Pause</string>
+    <string name="migration16_paused">Paused. Progress saved on this device.</string>
+    <string name="migration16_resume">Restore progress</string>
+    <string name="migration16_discard">Discard progress</string>
+    <string name="migration16_confirm">Progress restored. Check the destination account before continuing.</string>
+    <string name="migration16_more">Continue import (%1$d)</string>
+    <string name="migration16_wait">Waiting for a connection. Retrying soon.</string>
+    <string name="migration16_restored">Preview restored</string>
+    <string name="migration16_account">Sign in to both original accounts to resume.</string>
+    <string name="migration16_uncertain">Unconfirmed saves were skipped. Check them on the destination service.</string>
+    <string name="migration16_disk">Could not read or save progress. Check available storage and try again.</string>
+    <string name="migration16_offline">Connection lost. Resume when back online.</string>
+    <string name="migration16_failed">Import interrupted. Your progress has been saved.</string>
+</resources>

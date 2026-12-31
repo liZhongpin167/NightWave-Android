@@ -173,7 +173,7 @@ internal class SourceLayer(
                 Column(Modifier.fillMaxSize(),horizontalAlignment=Alignment.CenterHorizontally) {
                     Row(Modifier.fillMaxWidth().padding(horizontal=12.dp),horizontalArrangement=Arrangement.SpaceBetween) {
                         WaveIconButton(close) {
-                            VoyageArrow(Icons.AutoMirrored.Outlined.ArrowBack,backwards=true,description="返回")
+                            VoyageArrow(Icons.AutoMirrored.Outlined.ArrowBack,backwards=true,description=displayLabel("返回"))
                         }
                     }
                     Column(Modifier.widthIn(max=670.dp).fillMaxWidth().verticalScroll(rememberScrollState()).padding(22.dp),
@@ -278,7 +278,7 @@ private val SourceKind.halo get()=when(this) {
     Column(Modifier.fillMaxSize().imePadding()) {
         Row(Modifier.fillMaxWidth().padding(horizontal=12.dp).heightIn(min=52.dp),verticalAlignment=Alignment.CenterVertically) {
             WaveIconButton({if(!busy && !done) back()}) {
-                VoyageArrow(Icons.AutoMirrored.Outlined.ArrowBack,backwards=true,description="上一步")
+                VoyageArrow(Icons.AutoMirrored.Outlined.ArrowBack,backwards=true,description=displayLabel("上一步"))
             }
             Spacer(Modifier.weight(1f))
             if(later!=null && !busy && !done) WaveTextButton(later){Text(word(R.string.setup_later))}

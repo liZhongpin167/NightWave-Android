@@ -51,7 +51,7 @@ internal class PlayerFocus(val active: Boolean, val open: () -> Unit, val close:
 }
 
 @Composable
-internal fun rememberPlayerFocus(): PlayerFocus {
+internal fun rememberPlayerFocus(playerVisible: Boolean = true): PlayerFocus {
     var focusMode by rememberSaveable { mutableStateOf(false) }
     val hostActivity = androidx.activity.compose.LocalActivity.current
     var previousOrientation by rememberSaveable { mutableIntStateOf(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED) }
@@ -60,6 +60,7 @@ internal fun rememberPlayerFocus(): PlayerFocus {
         mutableIntStateOf(androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_DEFAULT)
     }
     fun openFocus() {
+        if (!playerVisible || focusMode) return
         previousOrientation = hostActivity?.requestedOrientation
             ?: android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         hostActivity?.window?.let { window ->
@@ -72,8 +73,11 @@ internal fun rememberPlayerFocus(): PlayerFocus {
         }
         focusMode = true
     }
-    FocusWindow(focusMode, hostActivity, previousOrientation, previousBars, previousBarsBehavior)
-    return PlayerFocus(focusMode, ::openFocus) { focusMode = false }
+    // A restored request is not a window owner until the player has a real track.
+    // Losing that track disposes the window effect in the very same composition.
+    val active = focusMode && playerVisible
+    FocusWindow(active, hostActivity, previousOrientation, previousBars, previousBarsBehavior)
+    return PlayerFocus(active, ::openFocus) { focusMode = false }
 }
 
 @Composable
@@ -208,7 +212,7 @@ private fun FocusTrack(track: Track, remoteLabel: String?, modifier: Modifier) {
 private fun FocusControls(track: Track, playing: Playing, model: PlayerPort, motion: Boolean) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
         PlayerStep(playing,model,motion,false,foreground=Color.White)
-        PlaybackToggle(playing, model, motion, Color.White.copy(alpha = .18f), Color.White)
+        PlaybackToggle(playing, model, motion, Color.White.copy(alpha = .18f), Color.White, glassInk = Color.White)
         PlayerStep(playing,model,motion,true,foreground=Color.White)
         if (!track.providerManaged) model.actions.favorite?.let { favorite ->
             PlayerButton(if (track.favorite) WaveIcons.Favorite else WaveIcons.FavoriteBorder,

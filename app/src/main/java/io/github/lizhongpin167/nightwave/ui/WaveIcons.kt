@@ -82,12 +82,16 @@ internal fun Modifier.waterTap(phase: Animatable<Float, AnimationVector1D>, tint
         scaleX = 1f - .07f * wave
         scaleY = 1f - .13f * wave
         translationY = 2.dp.toPx() * wave
-    }.drawBehind {
+    }.waterRing(phase, tint)
+}
+
+// A liquid dock already moves its icons with the lens. Keep its ripple visual only.
+internal fun Modifier.waterRing(phase: Animatable<Float, AnimationVector1D>, tint: Color): Modifier =
+    drawBehind {
         val t = phase.value
         if (t < 1f) drawCircle(tint.copy(alpha = .24f * (1f - t) * (1f - t)),
             radius = size.minDimension * (.18f + .30f * t), style = Stroke(1.dp.toPx()))
     }
-}
 
 // Read the phase in the draw pass, never recompose a list for a moving mark.
 @Composable internal fun PlayingMark(playing:Boolean, tint:Color) {

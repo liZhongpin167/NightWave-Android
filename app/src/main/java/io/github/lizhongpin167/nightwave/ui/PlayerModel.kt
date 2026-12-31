@@ -1,5 +1,7 @@
 package io.github.lizhongpin167.nightwave.ui
 
+import io.github.lizhongpin167.nightwave.sync.recording
+import io.github.lizhongpin167.nightwave.sync.Platform as LikePlatform
 import androidx.core.content.edit
 import android.app.Application
 import io.github.lizhongpin167.nightwave.cloud.*
@@ -34,6 +36,7 @@ internal fun Player.previousTrack() {
 
 internal fun playbackFailureLabel(hasError: Boolean, playRequested: Boolean, source: String?): String = when {
     !hasError || playRequested -> ""
+    source?.startsWith("kugou:") == true -> "酷狗音乐暂时无法播放这首歌"
     source?.startsWith("qqmusic:") == true -> "QQ 音乐暂时无法播放这首歌，请检查账号权益或网络"
     else -> "音频无法读取，请检查来源或编码"
 }
@@ -42,7 +45,9 @@ internal fun playbackFailureLabel(hasError: Boolean, playRequested: Boolean, sou
 class PlayerModel(application: Application) : AndroidViewModel(application), PlayerPort {
     val app = application as NightWaveApp
     val repo = app.repository
-    val tracks = repo.dao.tracks().map<List<Track>, List<Track>?> { it }
+    val tracks: StateFlow<List<Track>?> = combine(repo.dao.tracks(), app.kugou.rows) { local, kg ->
+        if (kg.isEmpty()) local else local + kg
+    }
         .stateIn(viewModelScope, SharingStarted.Eagerly, null)
     val sources = repo.dao.sources().stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
     private val libraryPrefs = app.getSharedPreferences("last_page", 0)
@@ -113,6 +118,7 @@ class PlayerModel(application: Application) : AndroidViewModel(application), Pla
     // Enqueuing "play next" is not a playback request. A pause should cancel a late
     // asynchronous start, but leave a separately requested queue edit alone.
     private var pendingInsert: Job? = null
+    internal fun unifiedPendingStart(): Job? = pendingQueue
     fun replaceFailed(track:Track) {
         val player=controller ?: return
         val old=alternate.value?.id ?: return
@@ -334,12 +340,41 @@ class PlayerModel(application: Application) : AndroidViewModel(application), Pla
         val saved = repo.dao.source(source.id) ?: return@action
         withContext(Dispatchers.Main) { scan(saved) }
     }
+    internal fun playKugou(songs: List<com.musicone.source.sdk.SourceTrackDetails?>, index: Int): Boolean {
+        val player = controller
+        if (player == null || app.kugou.owner() == null) {
+            message.value = if (player == null) "播放器准备中，请稍后重试" else "请先登录酷狗音乐"
+            return false
+        }
+        val queue = app.kugou.select(songs, index)
+        if (queue == null) {
+            message.value = "KG-MISSING"
+            return false
+        }
+        pendingQueue?.cancel()
+        pendingInsert?.cancel()
+        alternate.value = null
+        app.playbackHandoff.requestLibrary()
+        player.setMediaItems(queue.rows.map { it.mediaItem() }, queue.start, 0L)
+        player.prepare()
+        player.play()
+        return true
+    }
+
     fun play(track: Track, collection: List<Track>, fromAlbum: Boolean = false) {
         val player = controller ?: return
         if (track.sourceId in changingSources) return
+        if (track.sourceId.startsWith("kugou:")) {
+            val at = (0 until player.mediaItemCount).firstOrNull { player.getMediaItemAt(it).mediaId == track.id } ?: return
+            if (!app.kugou.contains(track.id)) return
+            player.seekToDefaultPosition(at)
+            player.prepare()
+            player.play()
+            return
+        }
         val qq = track.sourceId.startsWith("qqmusic:")
         val available = collection.filter {
-            it.sourceId !in changingSources &&
+            !it.sourceId.startsWith("kugou:") && it.sourceId !in changingSources &&
                 (if (qq) it.sourceId == track.sourceId else !it.sourceId.startsWith("qqmusic:"))
         }
         val found = available.indexOfFirst { it === track }.takeIf { it >= 0 }
@@ -374,6 +409,34 @@ class PlayerModel(application: Application) : AndroidViewModel(application), Pla
         }
     }
     // Media3 owns the live queue. Never restart the track or rebuild the list here.
+    internal fun queueKugou(song: com.musicone.source.sdk.SourceTrackDetails, sequential: Boolean = false) {
+        val player = controller
+        val anchor = player?.currentMediaItem?.mediaId
+        fun fail() { message.value = "播放队列已变化，请重试" }
+        if (player == null || anchor == null || player.playbackState == Player.STATE_ENDED) {
+            message.value = "请先播放一首歌"
+            return
+        }
+        val source = app.kugou
+        val at = player.currentMediaItemIndex
+        if (at < 0 || !source.contains(anchor) || song.track.identity.accountId != source.owner() ||
+            !song.access.playable || !player.isCommandAvailable(Player.COMMAND_CHANGE_MEDIA_ITEMS)) return fail()
+        fun matches(id: String) = source.details(id)?.track?.identity == song.track.identity
+        if (matches(anchor)) { message.value = "正在播放这首歌"; return }
+        if (player.shuffleModeEnabled || player.repeatMode == Player.REPEAT_MODE_ONE) {
+            if (!sequential) return fail()
+            player.shuffleModeEnabled = false
+            if (player.repeatMode == Player.REPEAT_MODE_ONE) player.repeatMode = Player.REPEAT_MODE_OFF
+        }
+        val next = at + 1
+        val existing = (next until player.mediaItemCount).firstOrNull { matches(player.getMediaItemAt(it).mediaId) }
+        if (existing == null) {
+            val row = source.registerNext(anchor, song) ?: return fail()
+            player.addMediaItem(next, row.mediaItem())
+        } else if (existing != next) player.moveMediaItem(existing, next)
+        message.value = "已安排为下一首"
+    }
+
     internal fun playNext(track: Track, sequential: Boolean = false) {
         val player = controller
         val at = player?.currentMediaItemIndex ?: -1
@@ -384,6 +447,7 @@ class PlayerModel(application: Application) : AndroidViewModel(application), Pla
             message.value = "请先播放一首歌"
             return
         }
+        if (anchor.startsWith("kugou:") || track.sourceId.startsWith("kugou:")) return failed()
         if (anchor == track.id) { message.value = "正在播放这首歌"; return }
         if (pendingQueue?.isActive == true || pendingInsert?.isActive == true || changingSources.contains(track.sourceId) ||
             anchor.startsWith("qqmusic:") != qq || (qq && !app.qqMusic.owns(track.sourceId))) return failed()
@@ -424,6 +488,17 @@ class PlayerModel(application: Application) : AndroidViewModel(application), Pla
             }
         }
     }
+    internal fun changeKgQuality(id: String, tier: String?) {
+        val player = controller ?: return
+        if (player.currentMediaItem?.mediaId != id || !app.kugou.choose(id, tier)) return
+        val position = player.currentPosition.coerceAtLeast(0L)
+        val resume = player.playWhenReady
+        player.stop()
+        player.seekTo(position)
+        player.prepare()
+        player.playWhenReady = resume
+    }
+
     override fun toggle() {
         pendingQueue?.cancel()
         val player = controller ?: return
@@ -456,8 +531,22 @@ class PlayerModel(application: Application) : AndroidViewModel(application), Pla
     fun shuffle() { controller?.let { it.shuffleModeEnabled = !it.shuffleModeEnabled } }
     fun repeat() { controller?.let { it.repeatMode = when(it.repeatMode) { Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL; Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE; else -> Player.REPEAT_MODE_OFF } } }
     fun sleep(minutes: Int) { controller?.sendCustomCommand(SessionCommand("SLEEP", Bundle.EMPTY), Bundle().apply { putInt("minutes", minutes) }); message.value = if(minutes > 0) "$minutes 分钟后渐弱暂停" else "已关闭睡眠定时" }
-    fun favorite(track: Track) = action { repo.favorite(if(track.cloud) repo.dao.track(track.id) ?: track else track) }
-    fun saveAppearance(value: Appearance) = action { app.preferences.save(value) }
+    fun favorite(track: Track): kotlinx.coroutines.Job {
+        val tap = app.likeSync.capture(LikePlatform.LOCAL)
+        return action {
+            if (track.sourceId.startsWith("kugou:")) {
+                app.kugou.details(track.id)?.let { app.likeSync.addKg(it, app.resources) }
+                return@action
+            }
+            val current = repo.dao.track(track.id) ?: track
+            repo.favorite(current)
+            if (!current.providerManaged) {
+                if (!current.favorite) app.likeSync.added(LikePlatform.LOCAL, "local", current.recording(), current.id, tap = tap)
+                else app.likeSync.removed(LikePlatform.LOCAL, "local", current.recording(), current.id, tap = tap)
+            }
+        }
+    }
+    fun saveAppearance(before: Appearance, value: Appearance) = action { app.preferences.saveChanges(before, value) }
     fun readTrackInfo(track: Track) = action {
         val updated = repo.enrich(track.id, strict = true, refreshMissing = true) ?: return@action
         if (!MetadataCache.needsRead(updated)) {
@@ -477,7 +566,7 @@ class PlayerModel(application: Application) : AndroidViewModel(application), Pla
     }
     fun download(track: Track) {
         if (track.sourceId in changingSources) return
-        if(track.sourceId.startsWith("qqmusic:")) return
+        if(track.sourceId.startsWith("qqmusic:") || track.sourceId.startsWith("kugou:")) return
         if(track.cloud) { message.value="插件歌曲暂不支持下载"; return }
         if(sources.value.firstOrNull { it.id == track.sourceId }?.kind == "LOCAL") { message.value = "手机文件已可离线播放"; return }
         if(MusicFiles.tree(app)==null) {
@@ -538,7 +627,9 @@ class PlayerModel(application: Application) : AndroidViewModel(application), Pla
         val recovering = p.playerError != null && p.playWhenReady
         // The service owns automatic retries. Offer a manual plugin choice only at the end,
         // and don't stack a snackbar over the inline terminal error for every failed track.
-        val error = playbackFailureLabel(p.playerError != null, p.playWhenReady, item.librarySource)
+        val error = if (id.startsWith("kugou:") && p.playerError != null && !p.playWhenReady) {
+            app.kugou.lastError?.takeIf { it.first == id }?.second ?: "KG-MEDIA-" + p.playerError?.errorCode
+        } else playbackFailureLabel(p.playerError != null, p.playWhenReady, item.librarySource)
         if (error.isEmpty()) alternate.value = null
         else if (state.value.id != id || state.value.error.isEmpty())
             alternate.value = tracks.value?.find { it.id == id && it.cloud }

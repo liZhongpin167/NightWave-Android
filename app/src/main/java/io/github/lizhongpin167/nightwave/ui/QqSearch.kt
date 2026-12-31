@@ -1,5 +1,6 @@
 package io.github.lizhongpin167.nightwave.ui
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -11,7 +12,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -40,14 +40,14 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 
-private data class QqSearchGroup(val kind: QqKind, val label: Int, val hint: Int)
+internal data class NightSearchGroup<K>(val kind: K, val label: Int, val hint: Int)
 
 private val qqSearchGroups = listOf(
-    QqSearchGroup(QqKind.SONG, R.string.qq_search_songs, R.string.qq_search_song_hint),
-    QqSearchGroup(QqKind.ARTIST, R.string.artists, R.string.qq_search_artist_hint),
-    QqSearchGroup(QqKind.ALBUM, R.string.albums, R.string.qq_search_album_hint),
-    QqSearchGroup(QqKind.PLAYLIST, R.string.playlist, R.string.qq_search_playlist_hint),
-    QqSearchGroup(QqKind.LYRIC, R.string.lyrics, R.string.qq_search_lyric_hint)
+    NightSearchGroup(QqKind.SONG, R.string.qq_search_songs, R.string.qq_search_song_hint),
+    NightSearchGroup(QqKind.ARTIST, R.string.artists, R.string.qq_search_artist_hint),
+    NightSearchGroup(QqKind.ALBUM, R.string.albums, R.string.qq_search_album_hint),
+    NightSearchGroup(QqKind.PLAYLIST, R.string.playlist, R.string.qq_search_playlist_hint),
+    NightSearchGroup(QqKind.LYRIC, R.string.lyrics, R.string.qq_search_lyric_hint)
 )
 
 private data class SearchPage(val number: Int, val rows: QqResult)
@@ -75,6 +75,49 @@ private class SearchMemory {
 
 private val searchMemory = WeakHashMap<QqGateway, SearchMemory>()
 
+@Composable internal fun <K> NightSearchControls(
+    input: String, kind: K, groups: List<NightSearchGroup<K>>, edit: (String) -> Unit, submit: (K) -> Unit
+) {
+    val term = input.trim()
+    val motion = LocalNightMotion.current
+    val activeHost = LocalSearchHostActive.current
+    OutlinedTextField(input, { text ->
+        if (activeHost) edit(text.take(120).dropLastWhile { it.isHighSurrogate() })
+    }, Modifier.fillMaxWidth().nightSearchField(), singleLine = true, shape = RoundedCornerShape(22.dp),
+        textStyle = MaterialTheme.typography.bodyLarge,
+        placeholder = {
+            Text(word(groups.first { it.kind == kind }.hint),
+                style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        },
+        leadingIcon = {
+            WaveFieldAction({ submit(kind) }, enabled = term.isNotEmpty()) {
+                Icon(Icons.Outlined.Search, word(R.string.search))
+            }
+        },
+        trailingIcon = { NightSearchClear(input.isNotEmpty(), activeHost) { edit("") } },
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+        keyboardActions = KeyboardActions(onSearch = { if (activeHost) submit(kind) }))
+    Row(Modifier.horizontalScroll(rememberScrollState()).padding(vertical = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+        groups.forEach { (group, label) ->
+            val active = kind == group
+            val surface by animateColorAsState(
+                if (active) Accent else LocalContentColor.current.copy(alpha = .09f),
+                motion.transition(175), label = "search category surface")
+            val ink by animateColorAsState(
+                if (active) MaterialTheme.colorScheme.onPrimary else LocalContentColor.current,
+                motion.transition(175), label = "search category label")
+            Text(word(label), Modifier.filterPill(active, surface)
+                .waveClick { submit(group) }
+                .padding(horizontal = 13.dp, vertical = 10.dp),
+                color = ink, fontSize = 14.sp)
+        }
+    }
+}
+
+internal fun searchColumns(width: Int, artist: Boolean): Int =
+    if (width < 600) 1 else (width / (if (artist) 138 else 172)).coerceIn(3, 6)
+
 @Composable internal fun QqSearch(
     gateway: QqGateway, player: PlayerModel, pad: PaddingValues,
     open: (QqKind, QqCard) -> Unit, playlist: (MusicPlaylistSummary) -> Unit
@@ -96,40 +139,20 @@ private val searchMemory = WeakHashMap<QqGateway, SearchMemory>()
     }
 
     Column(Modifier.fillMaxSize().padding(pad).consumeWindowInsets(pad).imePadding()) {
-        OutlinedTextField(input, { text ->
-            input = text.take(120).dropLastWhile { it.isHighSurrogate() }
+        NightSearchControls(input, kind, qqSearchGroups, edit = {
+            input = it
             if (input.isBlank()) { submitted = ""; memory.select("") }
-        }, Modifier.fillMaxWidth(), singleLine = true, shape = RoundedCornerShape(22.dp),
-            textStyle = MaterialTheme.typography.bodyLarge,
-            placeholder = {
-                Text(word(qqSearchGroups.first { it.kind == kind }.hint),
-                    style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            },
-            leadingIcon = {
-                WaveFieldAction({ commit(term) }, enabled = term.isNotEmpty()) {
-                    Icon(Icons.Outlined.Search, word(R.string.search))
-                }
-            },
-            trailingIcon = {
-                if (input.isNotEmpty()) WaveFieldAction({ input = ""; submitted = ""; memory.select("") }) {
-                    Icon(Icons.Outlined.Close, word(R.string.qq_search_clear))
-                }
-            },
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-            keyboardActions = KeyboardActions(onSearch = { commit(term) }))
-        Row(Modifier.horizontalScroll(rememberScrollState()).padding(vertical = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-            qqSearchGroups.forEach { (group, label) ->
-                val active = kind == group
-                Text(word(label), Modifier.filterPill(active)
-                    .waveClick { kind = group; commit(term) }
-                    .padding(horizontal = 13.dp, vertical = 10.dp),
-                    color = if (active) MaterialTheme.colorScheme.onPrimary else LocalContentColor.current,
-                    fontSize = 14.sp)
-            }
-        }
-        if (term.isEmpty() || submitted != term) {
-            key(term) { SearchHints(gateway, memory, term, ::commit) }
+        }) { group -> kind = group; commit(term) }
+        val hints = term.isEmpty() || submitted != term
+        // Keep the animation owner outside key(term): typing more letters cancels
+        // obsolete requests, but should not lift the whole list on every keystroke.
+        val hintFrame = Modifier.fillMaxSize().scopeArrival(when {
+            !hints -> "submitted"
+            term.isEmpty() -> "hot"
+            else -> "typing"
+        })
+        if (hints) {
+            key(term) { SearchHints(gateway, memory, term, hintFrame, ::commit) }
         } else {
             key(submitted, kind) { SearchMatches(gateway, memory, player, submitted, kind, open, playlist) }
         }
@@ -137,7 +160,7 @@ private val searchMemory = WeakHashMap<QqGateway, SearchMemory>()
 }
 
 @Composable private fun SearchHints(
-    gateway: QqGateway, memory: SearchMemory, term: String, commit: (String) -> Unit
+    gateway: QqGateway, memory: SearchMemory, term: String, frame: Modifier, commit: (String) -> Unit
 ) {
     val hot = term.isEmpty()
     var options by remember { mutableStateOf(if (hot) memory.hot.orEmpty() else emptyList()) }
@@ -157,7 +180,7 @@ private val searchMemory = WeakHashMap<QqGateway, SearchMemory>()
         pending = false
     }
     val cols = if (hot && LocalPageWidth.current >= 600) 2 else 1
-    LazyColumn(Modifier.fillMaxSize()) {
+    LazyColumn(frame) {
         if (hot) item { SectionLabel(word(R.string.qq_search_hot)) }
         else item { HintLine(term, null) { commit(term) } }
         items((options.size + cols - 1) / cols) { line ->
@@ -177,7 +200,7 @@ private val searchMemory = WeakHashMap<QqGateway, SearchMemory>()
     }
 }
 
-@Composable private fun HintLine(term: String, rank: Int?, commit: () -> Unit) {
+@Composable internal fun HintLine(term: String, rank: Int?, commit: () -> Unit) {
     Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).waveClick(onClick = commit)
         .heightIn(min = 50.dp).padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
         val color = LocalContentColor.current.copy(alpha = .62f)
@@ -235,10 +258,14 @@ private fun QqResult.withMatches(next: QqResult): QqResult {
         animateFirst = page.number > 0 && LocalTabArtwork.current == null
     )
     if (pending && page.number == 0) {
+        // Do not flash a skeleton for fast responses. The request starts immediately,
+        // and leaving this branch also cancels the pending placeholder.
+        var showSkeleton by remember { mutableStateOf(false) }
+        LaunchedEffect(Unit) { delay(130); showSkeleton = true }
         val shade = LocalContentColor.current.copy(alpha = .08f)
         Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             LinearProgressIndicator(Modifier.fillMaxWidth())
-            repeat(3) {
+            if (showSkeleton) repeat(3) {
                 Row(Modifier.padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.size(44.dp).background(shade, RoundedCornerShape(12.dp)))
                     Column(Modifier.padding(start = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -254,7 +281,7 @@ private fun QqResult.withMatches(next: QqResult): QqResult {
     val artist = kind == QqKind.ARTIST
     val cards = if (artist) rows.artists else rows.albums
     val width = LocalPageWidth.current
-    val cols = if (width < 600) 1 else (width / (if (artist) 138 else 172)).coerceIn(3, 6)
+    val cols = searchColumns(width, artist)
     val category = if (artist) "artist" else "album"
     LazyColumn(arrival, verticalArrangement = Arrangement.spacedBy(4.dp)) {
         items(rows.tracks, key = { it.id }) { song ->

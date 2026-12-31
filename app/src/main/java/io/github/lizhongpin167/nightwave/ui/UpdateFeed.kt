@@ -18,6 +18,12 @@ internal const val MAX_APK = 150L * 1024 * 1024
 internal const val DAY_MS = 86_400_000L
 internal const val TRIAL_FEED = "http://127.0.0.1:38116/versions.json"
 internal enum class UpdateLane { STABLE, BETA, NIGHTLY }
+internal val selectableUpdateLanes = listOf(UpdateLane.STABLE, UpdateLane.BETA)
+internal fun restoredUpdateLane(saved: String?, betaDefault: Boolean): UpdateLane = when (saved) {
+    UpdateLane.NIGHTLY.name -> UpdateLane.STABLE
+    else -> selectableUpdateLanes.firstOrNull { it.name == saved }
+        ?: if (betaDefault) UpdateLane.BETA else UpdateLane.STABLE
+}
 internal data class Candidate(val version: String, val build: Int, val url: HttpUrl,
     val bytes: Long, val sha: String, val notes: String, val english: String)
 

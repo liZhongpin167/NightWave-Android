@@ -57,9 +57,8 @@ internal fun stackListeningRows(innerWidth: Dp, fontScale: Float) =
     var open by rememberSaveable { mutableStateOf(false) }
     TodayListeningRow(today.value.songCount) { open = true }
     if (open) {
-        val close = { open = false }
-        WaveSheet(close = close, frost = true, reading = true) {
-            TodayListeningContent(today.value, listeningArtwork(today.value), close)
+        SettingsSheet(close = { open = false }, reading = true) { finish ->
+            TodayListeningContent(today.value, listeningArtwork(today.value)) { finish {} }
         }
     }
 }
@@ -87,7 +86,7 @@ internal fun matchingListeningCovers(
         val covers by produceState<Map<String, String>>(emptyMap(), day.songCount, latest.key, latest.spotifyArt) {
             value = try {
                 withContext(Dispatchers.IO) {
-                    val songs = day.songs.filterNot { it.sourceId == "spotify" }
+                    val songs = day.songs.filterNot { it.sourceId == "spotify" || it.sourceId == "kugou" }
                     val keys = songs.mapTo(hashSetOf(), ListeningSong::key)
                     val titles = songs.map(ListeningSong::title).distinct()
                     buildMap {
@@ -188,12 +187,42 @@ internal fun matchingListeningCovers(
     }
 }
 
+// A KuGou queue is never inserted into Room. Resolve a missing album image only
+// for visible songs. The player's cover lookup coalesces with its in-memory album cache.
+@Composable private fun kgListeningCover(song: ListeningSong): String {
+    val hint = song.kugouArt ?: return ""
+    val app = LocalContext.current.applicationContext as? NightWaveApp ?: return ""
+    val player = app.kugou
+    val recent by player.played.collectAsStateWithLifecycle()
+    val active = recent.firstOrNull()?.track?.identity?.accountId
+    return key(song.key, hint, active) {
+        val image by produceState("") {
+            value = try {
+                withContext(Dispatchers.IO) {
+                    val owner = player.owner()
+                    if (!hint.belongsTo(song.key, owner)) return@withContext ""
+                    val url = hint.image.ifBlank {
+                        if (hint.album.isBlank()) "" else player.cover(hint.album)
+                    }
+                    if (owner == player.owner()) url else ""
+                }
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                ""
+            }
+        }
+        image
+    }
+}
+
 @Composable private fun ListeningRow(song: ListeningSong, cover: String, stacked: Boolean) {
     val title = if (song.title.isBlank() || song.title == "未命名歌曲") word(R.string.listening_untitled) else song.title
     val artist = if (song.artist.isBlank() || song.artist == "未知歌手") word(R.string.listening_unknown_artist) else song.artist
     val source = when (song.sourceId) {
         "local" -> word(R.string.device)
         "qqmusic" -> word(R.string.qq_title)
+        "kugou" -> word(R.string.listening_kugou)
         "spotify" -> "Spotify"
         "apple" -> "Apple Music"
         "js" -> word(R.string.music_plugin)
@@ -202,7 +231,8 @@ internal fun matchingListeningCovers(
     val time = listeningClock(song.listenedMs, word(R.string.listening_under_second))
     Row(Modifier.fillMaxWidth().semantics(mergeDescendants = true) {}.padding(vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Cover(cover, Modifier.size(44.dp).clip(artworkShape()), error = painterResource(R.drawable.nw_disc))
+        val image = if (song.sourceId == "kugou") kgListeningCover(song) else cover
+        Cover(image, Modifier.size(44.dp).clip(artworkShape()), error = painterResource(R.drawable.nw_disc))
         Column(Modifier.weight(1f)) {
             Text(title, fontSize = 15.sp, lineHeight = 21.sp, fontWeight = FontWeight.Medium,
                 maxLines = 2, overflow = TextOverflow.Ellipsis)

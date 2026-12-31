@@ -1,0 +1,10 @@
+<resources>
+    <string name="lyric_backup_title">Original audio backups</string>
+    <string name="lyric_backup_detail">Save the original audio as a new local file. The song in your library and the private backup stay unchanged.</string>
+    <string name="lyric_backup_pending">Interrupted write</string>
+    <string name="lyric_backup_last">Before the last edit</string>
+    <string name="lyric_backup_export">Save a copy</string>
+    <string name="lyric_backup_busy">Processing backup…</string>
+    <string name="lyric_backup_error">Could not verify the copy. Check the backup and try a new local file.</string>
+    <string name="lyric_backup_saved">Copy saved and verified.</string>
+</resources>

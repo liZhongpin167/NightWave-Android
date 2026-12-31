@@ -1,0 +1,7 @@
+<resources>
+    <string name="library_folder_denied">无法保留读取权限，请重新选择音乐文件夹。</string>
+    <string name="tag_folders">歌词写入文件夹</string>
+    <string name="tag_folder_needed">待授权</string>
+    <string name="tag_add_folder">添加文件夹</string>
+    <string name="tag_folder_denied">请选择本机音乐文件夹，并允许夜航读取和写入。</string>
+</resources>

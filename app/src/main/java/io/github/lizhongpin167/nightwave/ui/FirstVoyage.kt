@@ -87,14 +87,15 @@ internal enum class FirstStop(val source: MusicSource, val title: String, val de
     FN(SourceKind.FNMUSIC), NW(SourceKind.NIGHTWAVE),
     NAV(SourceKind.NAVIDROME), SUB(SourceKind.SUBSONIC),
     DAV(SourceKind.WEBDAV), SMB(SourceKind.SMB), SSH(SourceKind.SFTP), FTP(SourceKind.FTP), FTPS(SourceKind.FTPS),
-    SPOTIFY(MusicSource.SPOTIFY), QQ(MusicSource.QQ);
+    SPOTIFY(MusicSource.SPOTIFY), QQ(MusicSource.QQ), KUGOU(MusicSource.KUGOU);
 
     constructor(kind: SourceKind) : this(MusicSource.LOCAL, kind.label, "", kind.icon, kind)
     constructor(source: MusicSource) : this(source, source.title, source.detail, source.cover)
     val mode get() = source.mode
 
     companion object {
-        fun defaultFor(mode: ListeningMode) = entries.first { it.mode == mode }
+        fun choices(mode: ListeningMode) = entries.filter { it.mode == mode && it.server == null && it.source.selectable }
+        fun defaultFor(mode: ListeningMode) = choices(mode).first()
     }
 }
 
@@ -107,7 +108,8 @@ internal enum class FirstStop(val source: MusicSource, val title: String, val de
     val preview = current != null
     var step by rememberSaveable { mutableStateOf(Stage.Welcome) }
     var mode by rememberSaveable { mutableStateOf(current?.mode ?: ListeningMode.LOCAL) }
-    var stop by rememberSaveable { mutableStateOf(FirstStop.entries.firstOrNull { it.source == current } ?: FirstStop.defaultFor(mode)) }
+    var selection by rememberSaveable { mutableStateOf(FirstStop.choices(mode).firstOrNull { it.source == current } ?: FirstStop.defaultFor(mode)) }
+    val stop = selection.takeIf { it.source.selectable } ?: FirstStop.defaultFor(mode)
     var style by rememberSaveable { mutableStateOf(original.uiStyle) }
     var palette by rememberSaveable { mutableStateOf(original.theme) }
     var accent by rememberSaveable { mutableIntStateOf(original.accentIndex) }
@@ -147,7 +149,7 @@ internal enum class FirstStop(val source: MusicSource, val title: String, val de
         saving=true
         scope.launch {
             try {
-                prefs.save(draft)
+                prefs.saveChanges(original, draft)
                 finish?.invoke(stop,nick.trim())
             } catch (_: IOException) {
                 failed=true
@@ -225,11 +227,16 @@ internal enum class FirstStop(val source: MusicSource, val title: String, val de
                             VoyageHeader(Stage.Account, true, previous)
                             io.github.lizhongpin167.nightwave.orbit.SpotifyVoyage(preview, advance)
                         }
+                    } else if (stop == FirstStop.KUGOU) {
+                        Column(Modifier.fillMaxSize()) {
+                            VoyageHeader(Stage.Account, true, previous)
+                            io.github.lizhongpin167.nightwave.provider.kugou.KugouWelcome(preview, advance)
+                        }
                     } else QqVoyage(preview, glow, previous, advance)
                 } else if (shown==Stage.Servers) {
                     ServerPortal(null, null, preview, { kind ->
                         if (shown == step) {
-                            stop=FirstStop.entries.first { it.server == kind }
+                            selection=FirstStop.entries.first { it.server == kind }
                             step=Stage.Style
                         }
                     }, activePage = shown == step && !saving) { choose ->
@@ -259,17 +266,18 @@ internal enum class FirstStop(val source: MusicSource, val title: String, val de
                             Stage.Source -> Column(Modifier.selectableGroup(),verticalArrangement=Arrangement.spacedBy(12.dp)) {
                                 ListeningChoices(mode,glow,motion,drillDown=true) {
                                     if (shown==step) {
-                                        if (it!=mode) stop=FirstStop.defaultFor(it)
+                                        if (it!=mode) selection=FirstStop.defaultFor(it)
                                         mode=it
                                         step=Stage.Access
                                     }
                                 }
                             }
                             Stage.Access -> Column(Modifier.selectableGroup(),verticalArrangement=Arrangement.spacedBy(12.dp)) {
-                                FirstStop.entries.filter { it.mode==mode && it.server==null }.forEach { item ->
+                                FirstStop.choices(mode).forEach { item ->
                                     val detail = when (item) {
                                         FirstStop.SPOTIFY -> spotifyStatus ?: item.detail
                                         FirstStop.QQ -> word(R.string.qq_voyage_methods)
+                                        FirstStop.KUGOU -> word(R.string.kg_intro)
                                         else -> item.detail
                                     }
                                     val local = mode == ListeningMode.LOCAL
@@ -279,7 +287,7 @@ internal enum class FirstStop(val source: MusicSource, val title: String, val de
                                         if (shown == step) {
                                             if (server) step=Stage.Servers
                                             else {
-                                                stop=item
+                                                selection=item
                                                 if (local) step=Stage.Style
                                             }
                                         }

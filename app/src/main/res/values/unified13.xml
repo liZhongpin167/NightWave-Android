@@ -1,0 +1,23 @@
+<resources>
+    <string name="unified13_liked">Liked</string>
+    <string name="unified13_prompt">Song or artist</string>
+    <string name="unified13_auto">Smart</string>
+    <string name="unified13_priority">Preferred source</string>
+    <string name="unified13_priority_hint">Applies to songs on multiple services. Use the song menu to pick a source for one play.</string>
+    <string name="unified13_login">Sign in to QQ Music, KuGou Music or Spotify from your library, then refresh this page.</string>
+    <string name="unified13_submit">Tap Search to look for songs on the services shown above.</string>
+    <string name="unified13_empty">No playable liked songs yet.</string>
+    <string name="unified13_skipped">Unavailable items skipped: %1$d</string>
+    <string name="unified13_login_again">Sign in again, then refresh.</string>
+    <string name="unified13_denied">This account does not have access.</string>
+    <string name="unified13_verify">Complete verification in the service first.</string>
+    <string name="unified13_busy">Too many requests. Try again later.</string>
+    <string name="unified13_offline">Connection failed. Check your network.</string>
+    <string name="unified13_failed">Could not load this source.</string>
+    <string name="unified13_actions">Choose a source or add to queue</string>
+    <string name="unified13_once">Play this time using</string>
+    <string name="unified13_enqueue">Add to end of queue</string>
+    <string name="unified13_added">Added to end of queue</string>
+    <string name="unified13_preview">Preview available</string>
+    <string name="unified13_read">Allow Spotify to read your library, then refresh.</string>
+</resources>

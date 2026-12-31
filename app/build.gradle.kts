@@ -12,6 +12,10 @@ if (endpoint != null) require(endpoint.matches(Regex("https://[A-Za-z0-9.-]+(:[0
     "musicKitTokenUrl requires HTTPS without credentials, query or fragment"
 }
 
+val beta = providers.gradleProperty("nightwaveTabletQa").orNull == "1"
+val trial = providers.gradleProperty("nightwaveFormalTrial").orNull == "1"
+require(!trial || !beta)
+
 android {
     defaultConfig.buildConfigField("String", "MUSIC_TOKEN_ENDPOINT", "\"${endpoint.orEmpty()}\"")
     namespace = "io.github.lizhongpin167.nightwave"
@@ -20,20 +24,11 @@ android {
         applicationId = "io.github.lizhongpin167.nightwave"
         minSdk = 26
         targetSdk = 36
-        versionCode = 131
+        versionCode = 133
         buildConfigField("boolean", "PUBLIC_BETA", "false")
-        versionName = "1.1.0"
-        val beta = providers.gradleProperty("nightwaveTabletQa").orNull == "1"
-        val trial = providers.gradleProperty("nightwaveFormalTrial").orNull == "1"
-        require(!trial || !beta)
+        versionName = "1.2.0"
         buildConfigField("boolean", "FORMAL_TRIAL", trial.toString())
-        if (trial) {
-            applicationIdSuffix = ".trial"
-            if (providers.gradleProperty("nightwaveTrialUpgrade").orNull == "1") {
-                versionCode = 123
-                versionName = "0.13.6-test.6"
-            }
-        }
+        if (trial) applicationIdSuffix = ".trial"
         if (beta) applicationIdSuffix = ".qa85" // keep the existing tester data
         buildConfigField("boolean", "BETA", beta.toString())
         manifestPlaceholders["nightwaveLabel"] = if (trial) "夜航 · 正式版测试" else if (beta) "夜航 Beta" else "@string/app_name"
@@ -43,16 +38,26 @@ android {
     buildFeatures { compose = true; buildConfig = true }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     buildTypes {
+        debug {
+            if (!trial && !beta) applicationIdSuffix = ".debug"
+        }
         release {
             isMinifyEnabled = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            if (!trial && !beta) proguardFiles("production.pro")
         }
     }
-    buildTypes.create("preview") { initWith(buildTypes.getByName("release")); signingConfig = signingConfigs.getByName("debug"); matchingFallbacks += "release" }
+    buildTypes.create("preview") {
+        initWith(buildTypes.getByName("release"))
+        if (!trial && !beta) applicationIdSuffix = ".preview"
+        signingConfig = signingConfigs.getByName("debug")
+        matchingFallbacks += "release"
+    }
     packaging { resources.excludes += setOf("META-INF/DEPENDENCIES", "META-INF/INDEX.LIST") }
     testOptions { unitTests.isReturnDefaultValues = true }
 }
 dependencies {
+    implementation(files("kg05/source-sdk.jar", "kg05/kgdata.jar", "kg05/zxing-core-3.5.3.jar"))
     implementation("com.google.code.gson:gson:2.11.0")
     implementation("io.github.kyant0:taglib:1.0.5")
     implementation("androidx.javascriptengine:javascriptengine:1.0.0")
@@ -62,7 +67,6 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.9.1")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.9.1")
     implementation("androidx.compose.ui:ui:1.7.8")
-    implementation("androidx.compose.ui:ui-tooling-preview:1.7.8")
     implementation("androidx.compose.material3:material3:1.3.2")
     implementation("androidx.compose.material:material-icons-extended:1.7.8")
     debugImplementation("androidx.compose.ui:ui-tooling:1.7.8")

@@ -4,10 +4,8 @@ import androidx.compose.animation.core.*
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.*
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.draw.clip
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.currentStateAsState
@@ -194,48 +192,26 @@ private fun DrawScope.star(at: Offset, unit: Float, alpha: Float) {
     })
 }
 
-// Shared primary actions keep Material button semantics, ripple, disabled state
-// and minimum touch size. Miuix keeps the native filled/tonal treatment.
+// Primary and secondary glass actions share one surface, interaction source and
+// hit area. A filled Material button is reserved for the Miuix theme.
 @Composable internal fun NightButton(
     onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true,
-    contentPadding: PaddingValues = ButtonDefaults.ContentPadding, tonal: Boolean = false,
+    contentPadding: PaddingValues = if (LocalMiuix.current) ButtonDefaults.ContentPadding else ButtonDefaults.TextButtonContentPadding,
+    tonal: Boolean = false,
     light: State<Float>? = null, accent: Color = MaterialTheme.colorScheme.primary,
-    glass: Boolean = !LocalMiuix.current, content: @Composable RowScope.() -> Unit
+    content: @Composable RowScope.() -> Unit
 ) {
-    val colors = when {
-        glass && enabled -> ButtonDefaults.buttonColors(containerColor=Color.Transparent, contentColor=Color.White)
-        tonal -> ButtonDefaults.filledTonalButtonColors()
-        else -> ButtonDefaults.buttonColors()
+    if (!LocalMiuix.current) {
+        val ink = if (tonal || isLightGlass()) MaterialTheme.colorScheme.onSurface else accent
+        val label = if (light == null) ink else lerp(ink, MaterialTheme.colorScheme.onSurface,
+            .22f * light.value.coerceIn(0f, 1f))
+        WaveTextButton(onClick, modifier, enabled, colors = ButtonDefaults.textButtonColors(contentColor = label),
+            contentPadding = contentPadding, content = content)
+        return
     }
-    val surface = if (glass && enabled) modifier.fluid().clip(CircleShape)
-        .lightEdge(light, accent, tonal).actionGlass(intensity = .93f) else modifier
-    // A transparent material surface must not cast a second shadow over the glass.
-    Button(tapped(onClick), surface, enabled=enabled, colors=colors,
-        elevation = if (glass) null else ButtonDefaults.buttonElevation(),
+    Button(tapped(onClick), modifier, enabled=enabled,
+        colors=if (tonal) ButtonDefaults.filledTonalButtonColors() else ButtonDefaults.buttonColors(),
         contentPadding=contentPadding, content=content)
-}
-
-// Moving specular highlight stays clipped to the CTA, including during press deformation.
-private fun Modifier.lightEdge(light: State<Float>?, accent: Color, tonal: Boolean) = drawWithCache {
-    val h = size.height
-    val radius = CornerRadius(h*.5f)
-    val tint = Brush.linearGradient(listOf(lerp(Color(0xff21395f),accent,.28f),
-        lerp(Color(0xff472862),accent,.32f),lerp(Color(0xff16456a),accent,.27f)))
-    val rim = Brush.verticalGradient(listOf(Color.White.copy(.33f),accent.copy(.07f),accent.copy(.34f)))
-    val shine = Brush.radialGradient(listOf(Color.White,ice.copy(.46f),ice.copy(alpha = 0f)),
-        Offset.Zero,(h*1.15f).coerceAtLeast(1f))
-    val line = Stroke(2.dp.toPx())
-    onDrawBehind {
-        // Keep the capsule visible even when the underlying album has a black patch.
-        drawRoundRect(Color(0xff526689), cornerRadius = radius, alpha = if (tonal) .38f else .58f)
-        drawRoundRect(tint,cornerRadius=radius,alpha=if (tonal) .39f else .56f)
-        drawRoundRect(rim,cornerRadius=radius,style=line)
-        val x = (size.width+2*h)*(light?.value ?: .28f)-h
-        translate(x,0f) {
-            drawCircle(shine,h*1.15f,Offset.Zero,.3f)
-            drawRoundRect(shine,Offset(-x,0f),size,radius,style=line)
-        }
-    }
 }
 
 // The demo slider is centered in a widthIn(max=340.dp) box with 26.dp horizontal padding.

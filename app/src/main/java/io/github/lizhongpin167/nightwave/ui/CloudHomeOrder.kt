@@ -75,7 +75,7 @@ internal fun resolveCloudSlots(provider: String, layout: String?): List<CloudSlo
     var draft by remember(prefs, provider) { mutableStateOf(prefs.cloudSlots(provider)) }
     val valid = draft.any { it.enabled }
     val english = language().current == Language.EN
-    WaveSheet({ show = false }, frost = true) {
+    SettingsSheet({ show = false }) { finish ->
         val scroll = rememberLazyListState()
         Column(Modifier.align(Alignment.CenterHorizontally).widthIn(max = 604.dp)
             .fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp)) {
@@ -84,8 +84,7 @@ internal fun resolveCloudSlots(provider: String, layout: String?): List<CloudSlo
                     fontSize = 21.sp, lineHeight = 27.sp)
                 WaveTextButton({
                     val value = draft.joinToString(";") { if (it.enabled) it.id else "-" + it.id }
-                    prefs.edit { putString(cloudKey(provider), value) }
-                    show = false
+                    finish { prefs.edit { putString(cloudKey(provider), value) } }
                 }, enabled = valid) { Text(word(R.string.done)) }
             }
             val hint = if (valid) {

@@ -5,6 +5,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import io.github.lizhongpin167.nightwave.ui.PlaylistFilter
 
 private const val MAX_VISITS = 18
 
@@ -13,6 +14,7 @@ internal class Destination(
     val item: Row, val origin: String?, val fromSong: Boolean, val saveKey: Long,
     val fromPlayer: Boolean = false
 ) {
+    val playlistFilter = if (item.uri.kind() == "playlist") PlaylistFilter() else null
     var released = false
         private set
     var history: HistoryPage? = null

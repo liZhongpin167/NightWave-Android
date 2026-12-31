@@ -1,6 +1,8 @@
 package io.github.lizhongpin167.nightwave.playback
 
 import android.os.SystemClock
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 /**
  * Main-thread bridge between the two renderers, independent of which library is
@@ -14,6 +16,17 @@ internal class PlaybackHandoff(private val clock: () -> Long = { SystemClock.ela
     private var request: Request? = null
     private var spotifyOwner: String? = null
     private var libraryRequested = false
+
+    // The visible transport outlives a pause. Do not use spotifyOwner for this:
+    // that field is intentionally cleared when listening-time accounting stops.
+    private val visibleSpotify = MutableStateFlow<String?>(null)
+    val dockDevice = visibleSpotify.asStateFlow()
+
+    // A Connect renderer is never a local audio claim. Only carry an already
+    // playing device the user was looking at when they left Spotify.
+    fun carrySpotify(device: String?, playing: Boolean) {
+        if (playing && !device.isNullOrBlank() && !libraryRequested) visibleSpotify.value = device
+    }
 
     // Order async QQ/cloud selections by the user's tap, not by when the SDK replies.
     var spotifyRequestRevision = 0L
@@ -52,6 +65,7 @@ internal class PlaybackHandoff(private val clock: () -> Long = { SystemClock.ela
     fun libraryStarted() {
         if (!libraryRequested) return
         libraryRequested = false
+        visibleSpotify.value = null
         supersedeSpotify()
         pauseSpotify?.invoke()
     }
@@ -77,6 +91,7 @@ internal class PlaybackHandoff(private val clock: () -> Long = { SystemClock.ela
     fun cancelSpotify() {
         request = null
         spotifyOwner = null
+        visibleSpotify.value = null
     }
 
     /** Only an accepted renderer may accrue time, including subsequent automatic tracks. */
@@ -94,6 +109,7 @@ internal class PlaybackHandoff(private val clock: () -> Long = { SystemClock.ela
             spotifyOwner = device
             // A newer library selection still preparing must be allowed to finish.
             if (!libraryRequested) {
+                visibleSpotify.value = device
                 spotifyRevision++
                 pauseLibrary?.invoke()
             }

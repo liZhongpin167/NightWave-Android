@@ -1,0 +1,19 @@
+<resources>
+    <string name="kg_added">已加入「我喜欢」</string>
+    <string name="kg_present">已在「我喜欢」中</string>
+    <string name="kg_add">加入我喜欢</string>
+    <string name="kg_latest">最近收藏</string>
+    <string name="like_sync">同步喜欢的歌曲</string>
+    <string name="sync_active">已开启</string>
+    <string name="sync_off">未开启</string>
+    <string name="sync_status">本次同步记录</string>
+    <string name="sync_choose">版本不确定，已跳过</string>
+    <string name="sync_unknown">未确认是否已收藏</string>
+    <string name="sync_failed">同步失败，请重试</string>
+    <string name="sync_missing">未找到匹配的歌曲</string>
+    <string name="sync_permission">请先授权 Spotify 读写音乐库</string>
+    <string name="sync_changed">账号或设置已变更</string>
+    <string name="sync_running">正在同步…</string>
+    <string name="sync_qq">QQ 音乐</string>
+    <string name="sync_local">本地音乐</string>
+</resources>

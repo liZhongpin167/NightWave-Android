@@ -18,5 +18,5 @@
     <string name="qq_like_add">添加到我喜欢</string>
     <string name="qq_like_unknown">查看收藏状态</string>
     <string name="qq_continue">继续加载</string>
-    <string name="qq_likes_unavailable">%1$d 首 · 另有 %2$d 首缺少歌曲信息</string>
+    <string name="qq_likes_unavailable">已显示 %1$d 首，另有 %2$d 首缺少歌曲信息</string>
 </resources>

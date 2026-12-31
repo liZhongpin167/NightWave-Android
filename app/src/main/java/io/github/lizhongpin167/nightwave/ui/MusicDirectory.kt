@@ -72,7 +72,7 @@ private const val Instructions="在内部存储的 Music 下新建或选择 Nigh
             groups.isNullOrEmpty() -> item{Text(displayLabel("暂无歌曲"))}
             shown.isEmpty() -> items(groups.orEmpty().keys.toList()){name->
                 ListItem(headlineContent={Text(name,maxLines=2,overflow=TextOverflow.Ellipsis)},
-                    trailingContent={Text(displayLabel("${groups?.get(name)?.size} 首"))},
+                    trailingContent={Text(quantityLabel(R.plurals.song_count, groups?.get(name)?.size ?: 0))},
                     modifier=Modifier.waveClick{selected=name},colors=ListItemDefaults.colors(containerColor=Color.Transparent))
             }
             else -> {

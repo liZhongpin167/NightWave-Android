@@ -1,5 +1,7 @@
 package io.github.lizhongpin167.nightwave.ui
 
+import io.github.lizhongpin167.nightwave.R
+
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.*
@@ -12,6 +14,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
@@ -24,9 +27,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.Player
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import androidx.compose.ui.layout.onSizeChanged
 import io.github.lizhongpin167.nightwave.data.Track
+import kotlin.coroutines.EmptyCoroutineContext
 
 internal fun Playing.modeName() = when {
     repeat == Player.REPEAT_MODE_ONE -> "单曲循环"
@@ -99,7 +104,7 @@ internal fun queueEntries(ids: List<String>): List<QueueEntry> {
         }
         Spacer(Modifier.height(gap))
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(gap)) {
-            Text(displayLabel("${if(history) recent.size else ids.size} 首  ·  ${state.modeName()}"),
+            Text(quantityLabel(R.plurals.song_count, if (history) recent.size else ids.size) + "  ·  " + displayLabel(state.modeName()),
                 Modifier.weight(1f).padding(start=10.dp), fontSize=13.sp)
             val shuffleLabel=displayLabel("随机播放")
             val repeatLabel=displayLabel("循环模式")
@@ -127,7 +132,8 @@ internal fun queueEntries(ids: List<String>): List<QueueEntry> {
                     Box(Modifier.rowMotion(this, drag)) {
                         QueueSwipe(upcoming,
                             { if(valid(i)) player.removeMediaItem(i) },
-                            { if(valid(i)) player.moveMediaItem(i,player.currentMediaItemIndex+1) }) {
+                            { if(valid(i)) player.moveMediaItem(i,player.currentMediaItemIndex+1) },
+                            reverse = true) {
                             Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
                                 .background(if(active) colors.primary.copy(alpha=if(glass) .065f else .12f) else Color.Transparent)
                                 .waveClick {
@@ -229,6 +235,41 @@ internal val LocalQueueAmount=staticCompositionLocalOf<MutableFloatState?> { nul
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
+@Composable internal fun SettingsSheet(
+    close: () -> Unit, reading: Boolean = false,
+    content: @Composable ColumnScope.(finish: (() -> Unit) -> Unit) -> Unit
+) {
+    val state = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val scope = rememberCoroutineScope()
+    val motion = LocalNightMotion.current
+    var closing by remember { mutableStateOf(false) }
+    // Outside taps, drags and back already animate in Material or BaseSheet. Only an
+    // in-sheet button needs to drive hide() before removing the dialog or opening another.
+    BaseSheet(close = { if (!closing) { closing = true; close() } }, queue = false, frost = true,
+        sheet = state, reading = reading, allowDismiss = { !closing }) {
+        content { after ->
+            if (!closing) {
+                closing = true
+                val timing = if (motion.light) object : MotionDurationScale {
+                    override val scaleFactor = (scope.coroutineContext[MotionDurationScale]?.scaleFactor ?: 1f) * .5f
+                } else EmptyCoroutineContext
+                scope.launch(timing) {
+                    try {
+                        if (motion.enabled) state.hide()
+                    } finally {
+                        if (motion.enabled && state.isVisible) closing = false
+                        else if (scope.isActive) {
+                            close()
+                            after()
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable private fun BaseSheet(close:()->Unit,queue:Boolean,frost:Boolean,sheet:SheetState,reading:Boolean=false,
                                    allowDismiss: () -> Boolean = { true },
                                    content: @Composable ColumnScope.() -> Unit) {
@@ -309,7 +350,7 @@ internal val LocalQueueAmount=staticCompositionLocalOf<MutableFloatState?> { nul
                 (if (reading) Modifier.background(colors.surface.copy(alpha = .94f), shape) else Modifier)
                     .glassPanel(shape, colors.surface)
             else Modifier.background(colors.surface)
-            Column(Modifier.fillMaxWidth().onSizeChanged{height=it.height}
+            Column(Modifier.fillMaxWidth().touchWater(panel = true).onSizeChanged{height=it.height}
                 .then(if (queue) Modifier.fillMaxHeight(.72f) else Modifier)
                 .then(panel)
                 .padding(horizontal=if (queue) 18.dp else 0.dp)) {

@@ -5,9 +5,9 @@
     <string name="q4_follow">Follow Artist</string>
     <string name="q4_unfollow">Unfollow Artist</string>
     <string name="q4_savealbum">Save Album</string>
-    <string name="q4_unalbum">Remove Saved Album</string>
+    <string name="q4_unalbum">Remove from Saved Albums</string>
     <string name="q4_save">Save Playlist</string>
-    <string name="q4_unsave">Remove Saved Playlist</string>
+    <string name="q4_unsave">Remove from Saved Playlists</string>
     <string name="q4_heart">QQ Music · Liked Songs</string>
     <string name="q4_like">Like Song</string>
     <string name="q4_unlike">Unlike Song</string>
@@ -32,5 +32,4 @@
     <string name="q4_picks">Playlist Picks</string>
     <string name="q4_new_tracks">New Tracks</string>
     <string name="q4_releases">New Releases</string>
-    <string name="q4_library">Your Music</string>
 </resources>

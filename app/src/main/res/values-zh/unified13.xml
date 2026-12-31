@@ -1,0 +1,23 @@
+<resources>
+    <string name="unified13_liked">我喜欢</string>
+    <string name="unified13_prompt">搜索歌曲或歌手</string>
+    <string name="unified13_auto">智能优先</string>
+    <string name="unified13_priority">优先播放来源</string>
+    <string name="unified13_priority_hint">同一首歌有多个来源时优先使用这里的选择。也可以在歌曲菜单里单独指定一次。</string>
+    <string name="unified13_login">先在音乐库登录 QQ 音乐、酷狗音乐或 Spotify，再回到这里刷新。</string>
+    <string name="unified13_submit">点搜索，在上方已登录的平台一起查找歌曲。</string>
+    <string name="unified13_empty">暂时没有可播放的喜欢歌曲。</string>
+    <string name="unified13_skipped">已跳过 %1$d 个不可用条目</string>
+    <string name="unified13_login_again">请重新登录后刷新。</string>
+    <string name="unified13_denied">当前账号暂无访问权限。</string>
+    <string name="unified13_verify">请先到该平台完成验证。</string>
+    <string name="unified13_busy">请求频繁，请稍后再试。</string>
+    <string name="unified13_offline">连接失败，请检查网络。</string>
+    <string name="unified13_failed">这个平台暂时加载失败。</string>
+    <string name="unified13_actions">选择播放来源或加入队列</string>
+    <string name="unified13_once">本次使用以下来源播放</string>
+    <string name="unified13_enqueue">加入队列末尾</string>
+    <string name="unified13_added">已加入队列末尾</string>
+    <string name="unified13_preview">可试听</string>
+    <string name="unified13_read">请允许 Spotify 读取音乐库，然后刷新。</string>
+</resources>

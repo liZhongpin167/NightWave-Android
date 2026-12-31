@@ -1,0 +1,12 @@
+<resources>
+    <string name="likes13_auto">Auto-sync new likes</string>
+    <string name="sync_help">NightWave saves the same recording on the selected services you’re signed in to. If the version is unclear, it skips the song. You can pick a version in the sync history. Unliking only removes copies NightWave added.</string>
+    <string name="likes13_targets">Sync to</string>
+    <string name="likes13_none">No service selected</string>
+    <string name="likes19_optional">Choose a version to save</string>
+    <string name="likes13_removing">Removing from Liked Songs…</string>
+    <string name="likes13_removed">Removed from Liked Songs</string>
+    <string name="likes13_remove_missing">Saved match not found. Nothing was removed.</string>
+    <string name="likes13_remove_failed">Removal failed. Check your likes on the destination service.</string>
+    <string name="likes13_remove_unknown">Removal unconfirmed. Check your likes on the destination service.</string>
+</resources>

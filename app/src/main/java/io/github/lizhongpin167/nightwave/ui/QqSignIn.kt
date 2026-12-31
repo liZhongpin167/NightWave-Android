@@ -68,9 +68,9 @@ import kotlinx.coroutines.*
         val tip = when {
             issue.tipSource == null -> R.string.qq_report_empty
             issue.hint == null -> R.string.qq_report_private
-            else -> R.string.qq_report_matched
+            else -> null
         }
-        Text(word(tip), textAlign = TextAlign.Center, fontSize = 14.sp, lineHeight = 20.sp)
+        if (tip != null) Text(word(tip), textAlign = TextAlign.Center, fontSize = 14.sp, lineHeight = 20.sp)
         val source = when (issue.tipSource) {
             PhoneTipSource.DETAIL -> R.string.qq_report_detail
             PhoneTipSource.SERVICE -> R.string.qq_report_service

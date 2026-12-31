@@ -6,7 +6,6 @@ import android.os.Build
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
-import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
@@ -33,10 +32,11 @@ class TabSwitch109Test {
         val tab = mutableIntStateOf(2)
         rule.setContent {
             val selected = tab.intValue
-            val pager = rememberNavigationPager(selected, 3, true) { tab.intValue = it }
+            val pager = rememberNavigationPager(selected, ROOT_TAB_COUNT, true) { tab.intValue = it }
             val saved = rememberSaveableStateHolder()
             Column(Modifier.fillMaxSize()) {
-                HorizontalPager(state = pager, modifier = Modifier.weight(1f).fillMaxWidth()) { index ->
+                RootTabPager(state = pager, selected = selected, previous = null, userScrollEnabled = true,
+                    modifier = Modifier.weight(1f).fillMaxWidth()) { index ->
                     saved.SaveableStateProvider(index) {
                         val list = rememberLazyListState()
                         ArtworkPage("", "", selected == index, {}) {
@@ -57,6 +57,21 @@ class TabSwitch109Test {
             }
         }
         rule.waitForIdle()
+        // Drive subsequent selections before the first page animation settles.
+        rule.mainClock.autoAdvance = false
+        try {
+            repeat(3) {
+                for (i in listOf(0, 2, 1, 0, 2, 0, 1)) {
+                    rule.runOnUiThread { tab.intValue = i }
+                    rule.mainClock.advanceTimeBy(48L)
+                }
+            }
+        } finally {
+            rule.mainClock.autoAdvance = true
+        }
+        rule.waitForIdle()
+        rule.onNodeWithTag("page-1").assertIsDisplayed()
+        rule.runOnIdle { Assert.assertEquals(1, tab.intValue) }
         repeat(3) {
             for (i in listOf(1,0,1,2,0,2)) {
                 rule.onNodeWithTag("tab-$i").performClick()

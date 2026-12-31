@@ -81,10 +81,9 @@ internal fun <T> List<T>.moved(from: Int, to: Int): List<T> =
     if (!show) return
     val prefs = LocalContext.current.getSharedPreferences("home_layout", 0)
     val original = homeLayout(online)
-    WaveSheet({ show = false }, frost = true) {
-        HomeEditorPanel(online, original, pins) { slots ->
+    SettingsSheet({ show = false }) { finish ->
+        HomeEditorPanel(online, original, pins, finish) { slots ->
             prefs.edit { putString(keyFor(online), slots.encodeHome()) }
-            show = false
         }
     }
 }
@@ -101,9 +100,14 @@ private val rowEnd = 8.dp
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable internal fun HomeEditorPanel(
-    online: Boolean, original: List<Slot>, pins: (() -> Unit)?, save: (List<Slot>) -> Unit
+    online: Boolean, original: List<Slot>, pins: (() -> Unit)?,
+    finish: (() -> Unit) -> Unit = { it() }, save: (List<Slot>) -> Unit
 ) {
     var draft by remember(online) { mutableStateOf(original) }
+    fun applyDraft(next: (() -> Unit)? = null) {
+        val slots = draft
+        finish { save(slots); next?.invoke() }
+    }
     val scroll = rememberLazyListState()
     val ui = language()
     val labels = remember(online, ui) { defaultHome(online).associate { it.block to ui.label(it.block.title) } }
@@ -121,7 +125,7 @@ private val rowEnd = 8.dp
     val actions: @Composable () -> Unit = {
         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             WaveTextButton({ draft = defaultHome(online) }) { Text(word(R.string.change_layout)) }
-            if (pins != null) WaveTextButton({ save(draft); pins() }) { Text(word(R.string.choose_quick)) }
+            if (pins != null) WaveTextButton({ applyDraft(pins) }) { Text(word(R.string.choose_quick)) }
         }
     }
     val hint: @Composable () -> Unit = {
@@ -142,7 +146,7 @@ private val rowEnd = 8.dp
         Column(Modifier.width(bodyWidth).align(Alignment.TopCenter)) {
             Row(Modifier.padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(word(R.string.home_edit), Modifier.weight(1f), fontWeight = FontWeight.Bold, fontSize = 21.sp, lineHeight = 27.sp)
-                WaveTextButton({ save(draft) }) { Text(word(R.string.done)) }
+                WaveTextButton({ applyDraft() }) { Text(word(R.string.done)) }
             }
             if (!scrollHint) hint()
             LazyColumn(Modifier.weight(1f, fill = false).padding(vertical = 10.dp), state = scroll,

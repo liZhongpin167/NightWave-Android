@@ -1,0 +1,10 @@
+<resources>
+    <string name="queue13_title">统一队列</string>
+    <string name="queue13_close">收起队列</string>
+    <string name="queue13_stop">停止并清空</string>
+    <string name="queue13_hint">待播歌曲左滑设为下一首，右滑移除</string>
+    <string name="queue13_failed">播放失败。请检查账号权益和网络，点播放重试。</string>
+    <string name="queue13_unavailable">当前账号下没有可播放的同一录音。请检查登录状态，或选择其他歌曲。</string>
+    <string name="queue13_stop_failed">Spotify 未确认设备状态。请确认设备已暂停，再切换播放。</string>
+    <string name="queue13_cancel">取消加载</string>
+</resources>

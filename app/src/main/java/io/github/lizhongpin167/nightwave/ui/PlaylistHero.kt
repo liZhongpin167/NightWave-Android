@@ -6,19 +6,14 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -117,18 +112,19 @@ internal val MusicPlaylistSummary.realCover: String
 }
 
 /** The wash starts behind the status bar and fades into the existing library surface. */
-@Composable internal fun PlaylistAtmosphere(place: QqPlace?, art: PlaylistImage?) {
+@Composable internal fun PlaylistAtmosphere(place: QqPlace?, art: PlaylistImage?, kgCompact: Boolean? = null) {
     if (LocalMiuix.current) return
     val list = place?.list
     val light = MaterialTheme.colorScheme.background.luminance() > .5f
     val tint = when {
+        kgCompact != null -> art?.let { rememberCoverAccent(it.bitmap) } ?: Accent
         list == null -> null
         list.dirId == 201 -> if (light) Periwinkle else Lilac
         else -> art?.let { rememberCoverAccent(it.bitmap) } ?: Accent
     }
     val alpha = when {
-        place == null || list == null -> 0f
-        place.compact -> if (light) .15f else .24f
+        kgCompact == null && (place == null || list == null) -> 0f
+        kgCompact == true || place?.compact == true -> if (light) .15f else .24f
         else -> if (light) .4f else .62f
     }
     // Fade the existing hue, not a simultaneous interpolation to transparent black.
@@ -149,7 +145,7 @@ internal val MusicPlaylistSummary.realCover: String
 
 @Composable internal fun PlaylistHero(
     list: MusicPlaylistSummary, state: QqScreen, scroll: LazyListState,
-    query: String, setQuery: (String) -> Unit, matches: Int, retry: () -> Unit, play: () -> Unit
+    query: String, matches: Int, retry: () -> Unit, play: () -> Unit
 ) {
     val host = LocalTabArtwork.current
     val motion = LocalNightMotion.current
@@ -204,7 +200,7 @@ internal val MusicPlaylistSummary.realCover: String
                 if (list.dirId != 201) LocalQqHub.current?.ListControls(list)
             }
             if (state.songs.isNotEmpty()) {
-                PlaylistHeroActions(play, matches > 0, query, setQuery, Modifier.playlistArrival(host, 1))
+                PlaylistHeroActions(play, matches > 0, Modifier.playlistArrival(host, 1))
             }
         }
     }
@@ -234,50 +230,19 @@ internal val MusicPlaylistSummary.realCover: String
     }
 }
 
-/** Providers own the queue and filter. Clearing the field never triggers a network search. */
 @Composable internal fun PlaylistHeroActions(
-    play: () -> Unit, enabled: Boolean = true, query: String = "", setQuery: ((String) -> Unit)? = null,
-    modifier: Modifier = Modifier, playLabel: String = word(R.string.s_play_all)
+    play: () -> Unit, enabled: Boolean, modifier: Modifier, labelRes: Int = R.string.s_play_all
 ) {
-    val motion = LocalNightMotion.current
-    var search by remember { mutableStateOf(false) }
-    val visible = search || query.isNotEmpty()
-    val focus = remember { FocusRequester() }
-    Column(modifier.widthIn(max = 446.dp).fillMaxWidth().padding(top = 12.dp)) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            val padding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
-            val label: @Composable RowScope.() -> Unit = {
-                Icon(Icons.Default.PlayArrow, null, Modifier.size(22.dp))
-                Spacer(Modifier.width(5.dp))
-                Text(playLabel, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
-            }
-            if (isLightGlass()) {
-                // WaveTextButton adds 4dp gutters above and below its single glass surface.
-                val colors = MaterialTheme.colorScheme
-                WaveTextButton(play, Modifier.weight(1f).heightIn(min = 58.dp), enabled = enabled,
-                    colors = ButtonDefaults.textButtonColors(containerColor = colors.surface.copy(alpha = .88f),
-                        contentColor = colors.onSurface), contentPadding = padding, content = label)
-            } else {
-                NightButton(play, Modifier.weight(1f).heightIn(min = 50.dp), enabled = enabled,
-                    contentPadding = padding, content = label)
-            }
-            if (setQuery != null) WaveIconButton({
-                search = !visible
-                if (!search) setQuery("")
-            }, Modifier.size(50.dp)) {
-                Icon(if (visible) Icons.Outlined.Close else Icons.Outlined.Search,
-                    word(if (visible) R.string.cancel else R.string.qq_filter))
-            }
+    val frame = modifier.widthIn(max = 446.dp).fillMaxWidth().padding(top = 12.dp)
+    val padding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+    val label: @Composable RowScope.() -> Unit = {
+        if (LocalMiuix.current) {
+            Icon(Icons.Default.PlayArrow, null, Modifier.size(22.dp))
+            Spacer(Modifier.width(5.dp))
         }
-        if (setQuery != null) AnimatedVisibility(visible,
-            enter = expandVertically(motion.transition(215)) + fadeIn(motion.transition(180)),
-            exit = shrinkVertically(motion.transition(175)) + fadeOut(motion.transition(125))) {
-            OutlinedTextField(query, setQuery, Modifier.fillMaxWidth().padding(top = 10.dp)
-                .focusRequester(focus), singleLine = true, shape = RoundedCornerShape(20.dp),
-                placeholder = { Text(word(R.string.qq_filter)) },
-                leadingIcon = { Icon(Icons.Outlined.Search, null) })
-            LaunchedEffect(search) { if (search) focus.requestFocus() }
-        }
+        Text(word(labelRes), fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
+            textAlign = TextAlign.Center)
     }
+    NightButton(play, frame.heightIn(min = if (LocalMiuix.current) 50.dp else 58.dp), enabled = enabled,
+        contentPadding = padding, content = label)
 }

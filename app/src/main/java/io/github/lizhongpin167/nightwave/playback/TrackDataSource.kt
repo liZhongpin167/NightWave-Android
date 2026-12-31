@@ -5,12 +5,19 @@ import android.net.Uri
 import androidx.media3.common.C
 import androidx.media3.datasource.*
 import androidx.media3.datasource.cache.CacheDataSource
+import androidx.media3.datasource.cache.ContentMetadata
+import io.github.lizhongpin167.nightwave.provider.kugou.KgHit
+import io.github.lizhongpin167.nightwave.provider.kugou.kgHit
 import io.github.lizhongpin167.nightwave.NightWaveApp
 import io.github.lizhongpin167.nightwave.data.MetadataCache
+import io.github.lizhongpin167.nightwave.data.AudioStamp
 import io.github.lizhongpin167.nightwave.data.RandomReader
 import io.github.lizhongpin167.nightwave.data.Source
 import io.github.lizhongpin167.nightwave.data.sonic
 import io.github.lizhongpin167.nightwave.data.Track
+import io.github.lizhongpin167.nightwave.provider.kugou.KgLoadFailure
+import io.github.lizhongpin167.nightwave.provider.kugou.KgProblem
+import io.github.lizhongpin167.nightwave.provider.kugou.kgIssue
 import io.github.lizhongpin167.nightwave.provider.qq.QqNetwork
 import io.github.lizhongpin167.nightwave.provider.qq.QqQualityMatch
 import kotlinx.coroutines.runBlocking
@@ -27,6 +34,14 @@ internal inline fun cachePlayback(kind: String, downloaded: Boolean, transcodeBi
 class TrackDataSource(private val app: NightWaveApp) : DataSource {
     private val listeners = mutableSetOf<TransferListener>()
     private var delegate: DataSource? = null
+    private var tagLease: AutoCloseable? = null
+
+    private fun leaseFile(uri: Uri) {
+        val key = AudioStamp.read(app, uri)?.key ?: uri.toString()
+        tagLease = app.deferredTags.files.read(key)
+    }
+    private var kgId: String? = null
+    private var kgResume: Pair<String, String?>? = null
     private var qqResume: Pair<String, QqQualityMatch>? = null
 
     override fun addTransferListener(transferListener: TransferListener) {
@@ -35,6 +50,48 @@ class TrackDataSource(private val app: NightWaveApp) : DataSource {
 
     override fun open(dataSpec: DataSpec): Long {
         val id = dataSpec.uri.lastPathSegment ?: throw IOException("曲目不存在")
+        if (id.startsWith("kugou:")) {
+            // Only opaque queue ids enter Media3. Never persist the signed address or headers.
+            var stage = KgProblem.RESPONSE
+            try {
+                val source = app.kugou
+                val ticket = runBlocking { source.resolve(id) }
+                stage = KgProblem.OPEN
+                val key = ticket.key
+                if (dataSpec.position > 0 && kgResume?.first == id && kgResume?.second != key)
+                    throw KgLoadFailure(KgProblem.QUALITY.tag())
+                val cache = if (key != null && ticket.reusable(System.currentTimeMillis())) runCatching {
+                    if (runBlocking { app.preferences.appearance.first().audioCacheMb } > 0) app.audioCache else null
+                }.getOrNull() else null
+                val opaque = dataSpec.uri
+                val factory = DataSource.Factory {
+                    val http = androidx.media3.datasource.okhttp.OkHttpDataSource.Factory(source.client).createDataSource()
+                    // Substitute credentials only *below* CacheDataSource. Do not record a redirected URL.
+                    object : DataSource by http {
+                        override fun getUri(): Uri = opaque
+                        override fun open(spec: DataSpec): Long = http.open(spec.buildUpon()
+                            .setUri(ticket.address.url).setHttpRequestHeaders(ticket.address.headers).build())
+                    }
+                }
+                val hit = if (cache != null && key != null) runCatching {
+                    kgHit(ContentMetadata.getContentLength(cache.getContentMetadata(key)),
+                        cache.getCachedBytes(key, 0, Long.MAX_VALUE))
+                }.getOrDefault(KgHit.NONE) else KgHit.NONE
+                val stream = kgStream(cache, factory)
+                delegate = stream
+                listeners.forEach(stream::addTransferListener)
+                kgId = id
+                val size = stream.open(dataSpec.buildUpon().setKey(key).build())
+                if (!source.contains(id)) throw KgLoadFailure(KgProblem.QUEUE.tag())
+                kgResume = id to key
+                source.opened(id, ticket, hit)
+                return size
+            } catch (e: Exception) {
+                app.kugou.invalidate(id)
+                runCatching { close() }
+                throw KgLoadFailure(kgIssue(e, stage))
+            }
+        }
         val (track, source) = runBlocking {
             val track = app.repository.dao.track(id) ?: throw IOException("曲目已移除")
             val source = app.repository.dao.source(track.sourceId)
@@ -75,6 +132,7 @@ class TrackDataSource(private val app: NightWaveApp) : DataSource {
         }
         if(track.downloadPath.startsWith("content://") &&
             io.github.lizhongpin167.nightwave.data.MusicFiles.readable(app,track.downloadPath)) {
+            leaseFile(track.downloadPath.toUri())
             val local=ContentDataSource(app)
             delegate=local
             listeners.forEach(local::addTransferListener)
@@ -83,6 +141,7 @@ class TrackDataSource(private val app: NightWaveApp) : DataSource {
         val offline = track.downloadPath.takeIf(String::isNotBlank)?.let(::File)?.takeIf(File::isFile)
         val playbackSource = source ?: if (offline != null) Source(track.sourceId, "离线音乐", "LOCAL")
             else throw IOException("音乐来源已移除")
+        if (offline == null && playbackSource.kind == "LOCAL") leaseFile(track.path.toUri())
         // Never mix transcoded offsets or sizes with the original-file cache.
         val limit = if (offline == null && playbackSource.sonic) app.cloud.serverBitrate() else 0
         val upstream = DataSource.Factory { TrackReaderDataSource(app, track, playbackSource, offline, limit) }
@@ -101,15 +160,35 @@ class TrackDataSource(private val app: NightWaveApp) : DataSource {
         return opened.open(request)
     }
 
-    override fun getUri() = delegate?.uri
-    override fun read(buffer: ByteArray, offset: Int, length: Int) =
-        delegate?.read(buffer, offset, length) ?: C.RESULT_END_OF_INPUT
+    override fun getUri() = kgId?.let { "nightwave://track/$it".toUri() } ?: delegate?.uri
+    override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+        kgId?.let {
+            if (!app.kugou.contains(it)) throw KgLoadFailure(KgProblem.QUEUE.tag())
+            return try {
+                delegate?.read(buffer, offset, length) ?: C.RESULT_END_OF_INPUT
+            } catch (e: Exception) {
+                app.kugou.invalidate(it)
+                throw KgLoadFailure(kgIssue(e, KgProblem.READ))
+            }
+        }
+        return delegate?.read(buffer, offset, length) ?: C.RESULT_END_OF_INPUT
+    }
     override fun close() {
+        kgId = null
         val current = delegate
         delegate = null
-        current?.close()
+        try { current?.close() } finally {
+            tagLease?.close()
+            tagLease = null
+        }
     }
 }
+
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+internal fun kgStream(cache: androidx.media3.datasource.cache.Cache?, factory: DataSource.Factory): DataSource =
+    if (cache == null) factory.createDataSource() else CacheDataSource.Factory()
+        .setCache(cache).setUpstreamDataSourceFactory(factory)
+        .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR).createDataSource()
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 private class TrackReaderDataSource(

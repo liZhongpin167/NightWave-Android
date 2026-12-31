@@ -54,7 +54,7 @@ data class Playing(val id: String = "", val playing: Boolean = false, val durati
 /** An optional action is both the declaration of support and its implementation. */
 class PlayerActions(
     val source: String = "",
-    val lyrics: Boolean = false,
+    lyrics: Boolean = false,
     val favorite: ((Track) -> Unit)? = null,
     val mode: (() -> Unit)? = null,
     val devices: (() -> Unit)? = null,
@@ -63,7 +63,21 @@ class PlayerActions(
     val remoteQueue: (() -> Unit)? = null,
     val album: ((Track) -> Unit)? = null,
     val origin: ((Track) -> PlayerOrigin?)? = null
-)
+) {
+    // Connect and fallback ports may expose only a queue. Spotify artwork still opens lyrics.
+    val lyrics = lyrics || source == "Spotify"
+}
+
+internal enum class CoverTap { LYRICS, QUEUE, DEVICES, CLOSE }
+
+// The same artwork is used by the compact and split layouts. A local queue,
+// Spotify Connect or a mixed queue must never steal an available lyrics action.
+internal fun PlayerActions.coverTap(queueAvailable: Boolean) = when {
+    lyrics -> CoverTap.LYRICS
+    queueAvailable -> CoverTap.QUEUE
+    devices != null -> CoverTap.DEVICES
+    else -> CoverTap.CLOSE
+}
 
 class PlayerOrigin(val label:String, val open:()->Unit)
 

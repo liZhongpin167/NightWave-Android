@@ -1,23 +1,32 @@
 package io.github.lizhongpin167.nightwave.provider
 
 import io.github.lizhongpin167.nightwave.ui.ListeningMode
+import io.github.lizhongpin167.nightwave.ui.FirstStop
 import org.junit.Assert.*
 import org.junit.Test
 
 class ProviderTest {
     @Test fun onlyImplementedSourcesAreSelectable() {
         val installed = io.github.lizhongpin167.nightwave.provider.apple.appleEnabled
-        assertEquals(if (installed) listOf("local", "spotify", "qqmusic", "apple") else listOf("local", "spotify", "qqmusic"),
-            MusicSource.available.map { it.key })
+        val expected = mutableListOf("local", "spotify", "qqmusic", "kugou")
+        if (installed) expected.add("apple")
+        assertEquals(expected, MusicSource.available.map { it.key })
         if (!installed) assertEquals(MusicSource.SPOTIFY, MusicSource.restore(ListeningMode.ONLINE, "apple"))
     }
 
-    @Test fun onlyDeviceAndQqUseTheLocalPlayer() {
-        assertEquals(listOf(MusicSource.LOCAL, MusicSource.QQ),
+    @Test fun deviceQqAndKugouShareTheLibraryShell() {
+        assertEquals(listOf(MusicSource.LOCAL, MusicSource.QQ, MusicSource.KUGOU),
             MusicSource.entries.filter { it.usesLibraryPlayer })
-        val online = io.github.lizhongpin167.nightwave.ui.FirstStop.entries
-            .filter { it.mode == ListeningMode.ONLINE }.map { it.source }
-        assertEquals(listOf(MusicSource.SPOTIFY, MusicSource.QQ), online)
+        val online = FirstStop.choices(ListeningMode.ONLINE).map { it.source }
+        val expected = mutableListOf(MusicSource.SPOTIFY, MusicSource.QQ, MusicSource.KUGOU)
+        assertEquals(expected, online)
+    }
+
+    @Test fun unknownSourceDoesNotChangeLocalOrUnconfiguredMode() {
+        assertEquals(listOf(FirstStop.DEVICE, FirstStop.SERVER), FirstStop.choices(ListeningMode.LOCAL))
+        assertEquals(FirstStop.SPOTIFY, FirstStop.defaultFor(ListeningMode.ONLINE))
+        assertEquals(MusicSource.LOCAL, MusicSource.restore(ListeningMode.LOCAL, "unknown-service"))
+        assertNull(MusicSource.restore(null, "unknown-service"))
     }
 
     @Test fun servicesNeverSupplyScreens() {

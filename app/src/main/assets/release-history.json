@@ -1,5 +1,23 @@
 [
   {
+    "version": "1.2.0",
+    "build": 133,
+    "zh": "新增酷狗音乐，收藏迁移可暂停并保存进度。优化跨平台迷你播放器和平板歌词布局。点 Spotify 封面可查看歌词。本机歌曲会记住导入的歌词，可单独调整密集歌词字号。开启显示翻译并确认开启 AI 补译后，整首无译文时自动补译。缩小按压水纹范围，统一播放按钮样式，修复手机快速切换底部标签时的闪退。",
+    "en": "Added KuGou and resumable favorites migration. Improved the shared mini player and tablet lyrics. Tap Spotify artwork for lyrics. Local tracks remember imported lyrics. Dense lyrics now have their own font size. With translation display on, opt into automatic AI translation for songs without translations. Smaller ripples, consistent playback controls and a fix for a crash when switching tabs on phones."
+  },
+  {
+    "version": "1.1.1",
+    "build": 132,
+    "zh": "修复 QQ 音乐部分歌曲无法加入「我喜欢」、歌单反复加载，以及音乐库误提示重新登录的问题。改进 QQ 音乐和 Spotify 的歌单缓存。首次选择 Spotify 时，可以填写 Client ID 或稍后配置。",
+    "en": "Fixed issues with liking songs, repeated playlist loading and unnecessary sign-in prompts in QQ Music. Improved playlist caching for QQ Music and Spotify. When you first select Spotify, you can enter your Client ID or set it up later."
+  },
+  {
+    "version": "1.1.0",
+    "build": 131,
+    "zh": "首个正式版。重新设计首页和音乐库，改进音源切换、预测性返回和封面转场，修复播放页返回位置异常等问题。",
+    "en": "First stable release. Redesigned Home and Library, improved source switching, predictive back and cover transitions, and fixed navigation issues when returning to the player."
+  },
+  {
     "version": "1.0.0",
     "build": 130,
     "zh": "夜航开启公测。可以在「管理 → 关于夜航」检查更新，也可以选择只在 Wi-Fi 下下载。",
